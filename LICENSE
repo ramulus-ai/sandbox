@@ -1,0 +1,12 @@
+The original Sandbox server, execution backend, storage, control plane,
+management console and their build and deployment tools are offered under
+GNU AGPL version 3 only (AGPL-3.0-only), or under a separate commercial
+agreement with the applicable rights holder. See LICENSES/AGPL-3.0-only.txt.
+A commercial grant requires a separate agreement.
+
+The independent HTTP specification in api/, sdk/, cmd/sandbox/, examples/
+and compatibility tests under conformance/ use Apache-2.0.
+See LICENSES/Apache-2.0.txt.
+
+Third-party materials retain their respective licenses. This notice applies
+only within the independent Sandbox source tree.

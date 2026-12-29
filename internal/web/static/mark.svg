@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <rect width="48" height="48" rx="15" fill="#146456"/>
+  <path d="M9 17 24 9l15 8-15 8Z" fill="#ffc27e"/>
+  <path d="M9 20.5 22.5 28v12L11 33.6a4 4 0 0 1-2-3.5Z" fill="#fff7dc"/>
+  <path d="M39 20.5 25.5 28v12L37 33.6a4 4 0 0 0 2-3.5Z" fill="#87e1bc"/>
+</svg>

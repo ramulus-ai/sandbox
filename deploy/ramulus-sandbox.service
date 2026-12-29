@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[Unit]
+Description=Ramulus Sandbox (single trust domain)
+
+[Service]
+Type=exec
+UMask=0077
+NoNewPrivileges=yes
+UnsetEnvironment=SANDBOX_URL SANDBOX_TOKEN SANDBOX_TOKEN_FILE
+# Keep stopped volumes and recovery available during Docker outages.
+ExecStart=%h/.local/lib/ramulus-sandbox/sandboxd -listen 127.0.0.1:7460 -data %h/.local/share/ramulus-sandbox -image alpine:3.22
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+TimeoutStopSec=90s
+
+[Install]
+WantedBy=default.target
