@@ -304,9 +304,13 @@ async function exercise({ baseUrl, tokenFile }) {
   const admin = new SandboxClient(token, { baseUrl })
   try {
     await probe("fresh v1 daemon and expected capabilities", async () => {
+      const started = performance.now()
       const info = await admin.info()
       check(info.version === "v1" && info.admin, "administrator required")
-      check(info.runnerReady === online, "runner readiness differs from requested mode")
+      check(
+        info.runnerReady === online,
+        `runner readiness differs from ${mode} mode after ${Math.round(performance.now() - started)} ms`,
+      )
       check(info.features.includes("file-revisions") === current, "unexpected revision capability")
       check(
         info.features.includes("terminal") && info.features.includes("pairing"),

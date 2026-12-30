@@ -35,6 +35,9 @@ type phase string
 const (
 	requesting phase = "requesting" // persisted before the one-shot RPC
 	authorized phase = "authorized" // no command or guest output in the journal
+	allocating phase = "allocating" // Docker may still register the scratch volume
+	staging    phase = "staging"    // scratch holder creation in flight
+	creating   phase = "creating"   // workload creation in flight
 	created    phase = "created"    // verified, immutable ID before the only start
 	launched   phase = "launched"
 	publishing phase = "publishing" // one-shot CAS intent
@@ -81,6 +84,14 @@ func (e Job) valid(nodeID string) bool {
 		return e.ContainerID == "" && e.Completion == nil
 	case authorized:
 		return !e.StopAt.IsZero() && e.ContainerID == "" && e.Completion == nil
+	case allocating, staging, creating:
+		if e.Runtime != "dedicated" || e.EngineID == "" || e.StopAt.IsZero() || e.ContainerID != "" || e.Completion != nil {
+			return false
+		}
+		if e.Phase == creating {
+			return e.VolumeID == "" || e.StageID != ""
+		}
+		return e.VolumeID != "" && e.StageID == ""
 	case created, launched, publishing, published:
 		return !e.StopAt.IsZero() && e.ContainerID != "" && e.Completion == nil
 	case cleaned, settled, unresolved:

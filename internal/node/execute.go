@@ -49,6 +49,7 @@ func leaseContext(ctx context.Context, e Job) (context.Context, context.CancelFu
 var errTimeBudget = errors.New("execution budget exhausted")
 
 const finalReportMargin = 100 * time.Millisecond
+const exitWaitLimit = time.Second
 
 func cleanupReserve(seconds int) time.Duration {
 	return clockMargin + min(1500*time.Millisecond, time.Duration(seconds)*time.Second/5)
@@ -143,11 +144,23 @@ func (a *agent) confirmStart(parent, work context.Context, e Job, deadline time.
 		flight.reply = ack
 		close(flight.done)
 	}()
+	return flight.untilCleanup(work, deadline)
+}
+
+// With an outstanding launch report a short final lease can otherwise
+// leave less time than the exit wait itself before the report must stop.
+// Reserve up to one exit wait, never more than half the remaining time.
+// A prompt acknowledgement still gets the full original execution budget.
+func (f *startFlight) untilCleanup(work context.Context, deadline time.Time) (startReply, *startFlight) {
+	remaining := time.Until(deadline)
+	cutoff := time.After(remaining - min(exitWaitLimit, remaining/2))
 	select {
-	case <-flight.done:
-		return flight.reply, nil
+	case <-f.done:
+		return f.reply, nil
 	case <-work.Done():
-		return startReply{}, flight
+		return startReply{}, f
+	case <-cutoff:
+		return startReply{err: errTimeBudget}, f
 	}
 }
 
@@ -166,11 +179,17 @@ func (a *agent) execute(parent context.Context, e *Job, g Grant) (result, error)
 		if !ok || d.store == nil {
 			return beforeStart(ctx, *e), errStorage
 		}
-		stage, err := d.createScratch(ctx, *e, g)
+		stage, err := a.createScratch(ctx, d, e, g)
 		if err != nil {
+			if errors.Is(err, errJournal) {
+				return beforeStart(ctx, *e), err
+			}
+			if !errors.Is(err, errLostReply) {
+				e.Phase = authorized
+			}
 			return beforeStart(ctx, *e), errStorage
 		}
-		e.StageID = stage
+		e.StageID, e.Phase = stage, authorized
 		if err = a.journal.save(*e); err != nil {
 			return beforeStart(ctx, *e), err
 		}
@@ -178,8 +197,16 @@ func (a *agent) execute(parent context.Context, e *Job, g Grant) (result, error)
 			return beforeStart(ctx, *e), errStorage
 		}
 	}
+	if _, ok := a.backend.(*engine); ok {
+		if err := a.beginCreate(e, creating); err != nil {
+			return beforeStart(ctx, *e), err
+		}
+	}
 	id, err := a.backend.Create(ctx, *e, g)
 	if err != nil || !identifier.MatchString(id) {
+		if !errors.Is(err, errLostReply) {
+			e.Phase = authorized
+		}
 		return beforeStart(ctx, *e), errEngine
 	}
 	e.ContainerID, e.Phase = id, created
@@ -206,6 +233,9 @@ func (a *agent) execute(parent context.Context, e *Job, g Grant) (result, error)
 	ack, pending := a.confirmStart(parent, ctx, *e, stopAt.Add(-clockMargin-finalReportMargin))
 	if pending != nil {
 		r := interrupted(ctx, *e)
+		if ack.err == errTimeBudget && ctx.Err() == nil {
+			r.outcome = "timed_out"
+		}
 		r.measureLimit, r.pendingStart = g.Timeout, pending
 		return r, nil
 	}

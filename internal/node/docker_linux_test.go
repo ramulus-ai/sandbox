@@ -75,7 +75,7 @@ break' && test -z "$2" && test "$3" = '$HOME * ☃' &&
 				t.Fatalf("outcome %s", c.Outcome)
 			}
 			if c.DurationMS == nil || *c.DurationMS <= 0 {
-				t.Fatal("missing measured duration for acknowledged local run")
+				t.Fatalf("missing measured duration for acknowledged local run (outcome=%s cleanup_ms=%d)", c.Outcome, c.CleanupMS)
 			}
 			if tc.outcome == "canceled" && (f.count("renew") == 0 || f.count("heartbeat") < 2) {
 				t.Fatal("lease not renewed")

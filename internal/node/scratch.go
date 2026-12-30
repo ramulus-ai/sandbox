@@ -124,18 +124,27 @@ func (d *engine) checkScratch(ctx context.Context, node string, active *Job) err
 	return nil
 }
 
-func (d *engine) createScratch(ctx context.Context, e Job, g Grant) (string, error) {
-	if d.store == nil || e.VolumeID == "" || e.Phase != authorized || e.StageID != "" || !d.matchesVolume(e, g) ||
+func (a *agent) createScratch(ctx context.Context, d *engine, e *Job, g Grant) (string, error) {
+	if d.store == nil || e.VolumeID == "" || e.Phase != authorized || e.StageID != "" || !d.matchesVolume(*e, g) ||
 		d.id == "" || d.id != e.EngineID || e.Runtime != "dedicated" || g.Isolation != "dedicated" || g.Network != "none" ||
-		d.checkScratch(ctx, e.NodeID, nil) != nil || !errors.Is(d.scratch(ctx, e), errAbsent) {
+		d.checkScratch(ctx, e.NodeID, nil) != nil || !errors.Is(d.scratch(ctx, *e), errAbsent) {
 		return "", errStorage
 	}
-	spec := map[string]any{"Name": scratchName(e), "Driver": "local", "DriverOpts": scratchOptions(), "Labels": scratchLabels(e)}
+	spec := map[string]any{"Name": scratchName(*e), "Driver": "local", "DriverOpts": scratchOptions(), "Labels": scratchLabels(*e)}
 	var v scratchVolume
-	if d.request(ctx, "POST", "/volumes/create", spec, 201, &v) != nil || !v.matches(e) || d.scratch(ctx, e) != nil {
+	if err := a.beginCreate(e, allocating); err != nil {
+		return "", err
+	}
+	if err := d.register(ctx, "/volumes/create", spec, &v); err != nil {
+		return "", err
+	}
+	if !v.matches(*e) || d.scratch(ctx, *e) != nil {
 		return "", errStorage
 	}
-	return d.createGuest(ctx, e, g, true)
+	if err := a.beginCreate(e, staging); err != nil {
+		return "", err
+	}
+	return d.createGuest(ctx, *e, g, true)
 }
 
 func (d *engine) stage(ctx context.Context, e Job) (container, error) {
@@ -197,7 +206,7 @@ func (d *engine) removeScratch(ctx context.Context, e Job) error {
 
 func (d *engine) checkout(ctx context.Context, e Job, g Grant) error {
 	if !d.stageStart.IsZero() || !containerPattern.MatchString(e.StageID) ||
-		d.request(ctx, "POST", "/containers/"+e.StageID+"/start", nil, 204, nil) != nil {
+		d.launch(ctx, "/containers/"+e.StageID+"/start", nil, 204, nil) != nil {
 		return errStorage
 	}
 	x, err := d.stage(ctx, e)

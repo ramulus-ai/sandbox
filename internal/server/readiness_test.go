@@ -4,10 +4,65 @@ package server
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+type probeEngine struct {
+	*testEngine
+	probe func(context.Context, string) error
+}
+
+func (e probeEngine) CheckImage(ctx context.Context, image string) error {
+	return e.probe(ctx, image)
+}
+
+func TestRunnerProbeRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		calls int
+		ready bool
+	}{
+		{"cold engine", 2, true},
+		{"still stalled", 2, false},
+		{"invalid image", 1, false},
+		{"shutdown", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				calls := 0
+				s := &Server{ctx: ctx, cfg: Defaults()}
+				s.backend = probeEngine{new(testEngine), func(c context.Context, image string) error {
+					calls++
+					if image != s.cfg.Image || c.Err() != nil {
+						t.Fatal("missing image or reused canceled probe")
+					}
+					switch tc.name {
+					case "cold engine":
+						if calls == 2 {
+							return nil
+						}
+					case "invalid image":
+						return errors.New("incompatible image")
+					case "shutdown":
+						cancel()
+					}
+					<-c.Done()
+					return c.Err()
+				}}
+				start := time.Now()
+				if got := s.ready(); got != tc.ready || calls != tc.calls || time.Since(start) > 6*time.Second {
+					t.Fatalf("ready=%t checks=%d elapsed=%s", got, calls, time.Since(start))
+				}
+			})
+		})
+	}
+}
 
 type pausedEngine struct {
 	*testEngine

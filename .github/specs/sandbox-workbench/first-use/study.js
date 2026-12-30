@@ -4,7 +4,7 @@
 // The observer runs this on a separate device. Only durations, categorical
 // observations and slot numbers belong in this local, unsigned notebook.
 const study = (() => {
-  const source = "3dfbacbd80672b60e8c4a566f8d184bf00bdcbe9146090135a7ff8a80abd9cf8"
+  const source = "d72978848f0c4ff82412a47e1578c06c2e6c8bbace51e14ad57a4e6d447db1ed"
   const valid = (ok) => {
     if (!ok) throw new Error("invalid observation")
   }
