@@ -27,7 +27,8 @@ func list[T any](items []T, date func(T) time.Time, maxItems int) reply {
 
 var operationID = regexp.MustCompile(`^op_[0-9a-f]{32}$`)
 
-func (s *Server) read(r *http.Request, route string) reply {
+func (s *Server) read(r *http.Request, route string) (result reply) {
+	defer s.metrics.observe(time.Now(), &result)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.auth(r)
@@ -46,19 +47,40 @@ func (s *Server) read(r *http.Request, route string) reply {
 		}
 		out = s.usage()
 	case "info":
+		// HEAD authenticates the device without touching Docker or backup storage.
+		if r.Method == http.MethodHead {
+			return success(nil)
+		}
 		s.mu.Unlock()
 		ready := s.ready()
 		s.mu.Lock()
 		if _, ok = s.auth(r); !ok {
 			return unauthorized
 		}
-		out = success(map[string]any{
+		info := map[string]any{
 			"version": "v1", "image": s.cfg.Image, "runnerReady": ready,
 			"backupConfigured": s.cfg.BackupDir != "", "backupOnline": s.cfg.BackupDir != "" && s.backupOnline(),
 			"admin": p.admin(), "credentialId": p.id, "volumeId": p.scope,
 			"limits": s.cfg.Limits, "sourceUrl": "/source.tar.gz",
-			"isolation": "docker", "network": "none", "features": s.features(),
-		})
+			"isolation": "docker", "network": "none", "features": s.featuresFor(p),
+		}
+		if !p.admin() {
+			if device := s.db.Credentials[p.id]; device != nil {
+				info["credentialExpiresAt"] = device.ExpiresAt
+			}
+		}
+		if s.guard != nil {
+			info["backupIndependent"] = true
+		}
+		if s.cfg.PreviewListen != "" {
+			info["previewPorts"] = s.cfg.PreviewPorts
+		}
+		out = success(info)
+	case "templates":
+		if r.URL.RawQuery != "" {
+			return invalid
+		}
+		out = s.listTemplates(p)
 	case "credentials":
 		if !p.admin() {
 			return denied
@@ -141,12 +163,20 @@ func (s *Server) read(r *http.Request, route string) reply {
 			out = success(v)
 			break
 		}
+		if route == "volumes/{id}/file-revision" && s.cfg.DisableFileRevisions {
+			return missing
+		}
 		if !s.available(v) {
 			return busy
 		}
+		epoch := v.FileEpoch
 		s.leases[target] = true
 		s.mu.Unlock()
-		out = s.readVolume(r, route, target)
+		if route == "volumes/{id}/file-revision" {
+			out = s.readRevision(r, target, epoch)
+		} else {
+			out = s.readVolume(r, route, target)
+		}
 		s.mu.Lock()
 		delete(s.leases, target)
 		if _, ok = s.auth(r); !ok {

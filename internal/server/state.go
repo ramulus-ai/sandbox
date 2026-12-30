@@ -33,7 +33,15 @@ type Limits struct {
 }
 
 type Config struct {
+	Production                         bool
+	BackupSource                       string
+	TemplatesFile                      string
+	TemplateFetchIP                    string
+	DisableFileRevisions               bool
 	DataDir, BackupDir, KeyFile, Image string
+	PTY                                bool
+	PreviewListen                      string
+	PreviewPorts                       []int
 	Limits                             Limits
 	BackupInterval                     time.Duration
 	Retain                             int
@@ -44,6 +52,10 @@ func Defaults() Config {
 }
 
 type Volume struct {
+	Generation   uint64 `json:"generation,omitempty"`
+	StorageError bool   `json:"storageError,omitempty"`
+
+	FileEpoch     string     `json:"fileEpoch,omitempty"`
 	DeletePending bool       `json:"deletePending,omitempty"`
 	DirtySince    *time.Time `json:"dirtySince,omitempty"`
 	ID            string     `json:"id"`
@@ -54,6 +66,12 @@ type Volume struct {
 	BackupError   string     `json:"backupError,omitempty"`
 }
 type Snapshot struct {
+	Generation    uint64     `json:"generation,omitempty"`
+	StateRevision uint64     `json:"stateRevision,omitempty"`
+	VerifiedAt    *time.Time `json:"verifiedAt,omitempty"`
+	Digest        string     `json:"sha256,omitempty"`
+	Invalid       bool       `json:"invalid,omitempty"`
+
 	ID        string    `json:"id"`
 	VolumeID  string    `json:"volumeId"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -72,6 +90,10 @@ type device struct {
 	Hash string `json:"hash"`
 }
 type Job struct {
+	InputSHA256     string `json:"inputSHA256,omitempty"`
+	TemplateID      string `json:"templateId,omitempty"`
+	TemplateVersion string `json:"templateVersion,omitempty"`
+
 	ID             string     `json:"id"`
 	OperationID    string     `json:"operationId"`
 	VolumeID       string     `json:"volumeId,omitempty"`
@@ -101,11 +123,18 @@ type Operation struct {
 }
 type receipt struct {
 	Operation
+	ETag                        string `json:",omitempty"`
 	Actor, KeyHash, Fingerprint string
 	Status                      int
 	Response                    json.RawMessage
 }
 type state struct {
+	Runtime      *runtimeSettings `json:",omitempty"`
+	Placements   map[string]int
+	BackupSource string            `json:",omitempty"`
+	Revision     uint64            `json:",omitempty"`
+	TemplatePins map[string]string `json:",omitempty"`
+
 	Usage       Usage
 	BackupID    string
 	Schema      int
@@ -122,6 +151,16 @@ type Backend interface {
 	Cleanup(context.Context, string) error
 }
 type Server struct {
+	checkpoint    checkpointState
+	sweeping      bool
+	guard         *protection
+	backupWriting bool
+	metrics       measurements
+	transferBytes uint64
+	transfers     int
+
+	templates []approval
+	origin    inputOrigin
 	probeMu   sync.Mutex
 	probe     *readiness
 	shells    map[string]*terminal
@@ -136,7 +175,7 @@ type Server struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
-	jobs      map[string]context.CancelFunc
+	jobs      map[string]*jobRuntime
 	leases    map[string]bool
 	fault     error
 }
@@ -176,7 +215,7 @@ func atomicWrite(path string, b []byte) error {
 }
 func secret(path string, create bool) (string, error) {
 	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 128 {
 			return "", fmt.Errorf("require regular private file %s (chmod 600)", path)
 		}
 	} else if create && errors.Is(err, os.ErrNotExist) {
@@ -197,16 +236,53 @@ func secret(path string, create bool) (string, error) {
 	return value, nil
 }
 
-func Open(cfg Config, backend Backend) (*Server, error) {
+func readKey(path string) ([]byte, error) {
+	raw, err := secret(path, false)
+	if err != nil {
+		return nil, err
+	}
+	return hex.DecodeString(raw)
+}
+
+func validateConfig(cfg Config) error {
 	l := cfg.Limits
-	if cfg.DataDir == "" || cfg.Image == "" || backend == nil || l.CPUs < 1 || l.MemoryMB < 32 || l.TimeoutSeconds < 1 || l.TimeoutSeconds > 86400 || l.OutputBytes < 1 || l.Concurrent < 1 || l.VolumeBytes < 1 || l.VolumeBytes > 1<<40 || l.Volumes < 1 || cfg.Retain < 1 || cfg.BackupInterval < time.Second {
-		return nil, errors.New("invalid server configuration")
+	if cfg.DataDir == "" || cfg.Image == "" || l.CPUs < 1 || l.MemoryMB < 32 || l.TimeoutSeconds < 1 || l.TimeoutSeconds > 86400 || l.OutputBytes < 1 || l.Concurrent < 1 || l.VolumeBytes < 1 || l.VolumeBytes > 1<<40 || l.Volumes < 1 || cfg.Retain < 1 || cfg.BackupInterval < time.Second {
+		return errors.New("invalid server configuration")
+	}
+	if cfg.Production {
+		return policy(cfg, nil).checkConfig()
+	}
+	return nil
+}
+
+func Open(cfg Config, backend Backend) (*Server, error) {
+	began := time.Now()
+	if err := cfg.validatePreview(backend); err != nil {
+		return nil, err
+	}
+	if err := validateConfig(cfg); err != nil {
+		return nil, err
+	}
+	if backend == nil {
+		return nil, errors.New("missing execution backend")
+	}
+	l := cfg.Limits
+	templates, err := loadTemplates(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := backend.(templateBackend); !ok && len(templates) != 0 {
+		return nil, errors.New("managed templates unavailable on this backend")
 	}
 	data, err := filepath.Abs(cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
-	if err = os.MkdirAll(data, 0700); err != nil {
+	if cfg.Production {
+		if _, err = privateDir(data); err != nil {
+			return nil, err
+		}
+	} else if err = os.MkdirAll(data, 0700); err != nil {
 		return nil, err
 	}
 	info, err := os.Lstat(data)
@@ -228,7 +304,10 @@ func Open(cfg Config, backend Backend) (*Server, error) {
 			lock.Close()
 		}
 	}()
-	s := &Server{cfg: cfg, lock: lock, backend: backend, jobs: map[string]context.CancelFunc{}, leases: map[string]bool{}}
+	if err := checkRestoreMarker(data); err != nil {
+		return nil, err
+	}
+	s := &Server{cfg: cfg, lock: lock, backend: backend, templates: templates, jobs: map[string]*jobRuntime{}, leases: map[string]bool{}}
 	b, err := os.ReadFile(filepath.Join(data, "state.json"))
 	fresh := errors.Is(err, os.ErrNotExist)
 	if fresh {
@@ -243,9 +322,29 @@ func Open(cfg Config, backend Backend) (*Server, error) {
 		if err = json.Unmarshal(b, &s.db); err != nil {
 			return nil, err
 		}
-		if s.db.Schema != 1 || s.db.Volumes == nil || s.db.Credentials == nil || s.db.Jobs == nil || s.db.Snapshots == nil || s.db.Receipts == nil {
+		if !s.db.valid() {
 			return nil, errors.New("unsupported or incomplete state")
 		}
+	}
+	if cfg.Production {
+		if fresh {
+			s.db.Schema, s.db.Placements, s.db.BackupSource = 2, map[string]int{}, cfg.BackupSource
+			if err := Preflight(cfg); err != nil {
+				return nil, err
+			}
+		}
+		if s.db.Schema != 2 || s.db.BackupSource != cfg.BackupSource {
+			return nil, errors.New("production storage layout or backup source changed, restore a verified generation into fresh storage")
+		}
+		s.guard = policy(cfg, s.db.Placements)
+		if err := s.guard.loadSlots(); err != nil && (fresh || !errors.Is(err, errSlot)) {
+			return nil, err
+		}
+	} else if s.db.Schema != 1 {
+		return nil, errors.New("production storage requires -production")
+	}
+	if err := s.pinTemplates(); err != nil {
+		return nil, err
 	}
 	admin, err := secret(filepath.Join(data, "admin.token"), fresh)
 	if err != nil {
@@ -287,11 +386,21 @@ func Open(cfg Config, backend Backend) (*Server, error) {
 		}
 	}
 	s.store = volume.Store{Root: filepath.Join(data, "volumes"), BackupRoot: backup, Key: key, MaxBytes: l.VolumeBytes}
+	if cfg.BackupDir != "" {
+		s.store.CheckBackup = s.checkDestination
+	}
+	if s.guard != nil {
+		s.store.WorkspaceRoot = s.guard.root
+		s.probeDestination()
+	}
 	for _, dir := range []string{s.store.Root, filepath.Join(data, "receipts"), filepath.Join(data, "results"), filepath.Join(data, "spool")} {
 		if err = os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
 		}
 	}
+	settings := cfg.settings()
+	s.db.Runtime = &settings
+	s.cfg.DisableFileRevisions = cfg.DisableFileRevisions || !s.store.SupportsRevisions()
 	if err = s.save(); err != nil {
 		return nil, err
 	}
@@ -305,6 +414,7 @@ func Open(cfg Config, backend Backend) (*Server, error) {
 		s.cancel()
 		return nil, err
 	}
+	s.metrics.startup.Store(time.Since(began).Microseconds())
 	ok = true
 	s.wg.Add(1)
 	go s.maintain()
@@ -313,6 +423,14 @@ func Open(cfg Config, backend Backend) (*Server, error) {
 
 func (s *Server) Close() error {
 	s.cancel()
+	// Wait for the active operator, admitted mutations and background jobs.
+	// Taking mu after cancellation closes admission before wg.Wait.
+	s.mu.Lock()
+	done := s.checkpoint.done
+	s.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 	s.wg.Wait()
 	return s.lock.Close()
 }
@@ -321,6 +439,9 @@ func (s *Server) save() error {
 	if s.fault != nil {
 		return s.fault
 	}
+	s.db.Revision++
+	began := time.Now()
+	defer func() { s.metrics.commit.add(time.Since(began), s.fault != nil) }()
 	b, err := json.Marshal(s.db)
 	if err == nil {
 		err = atomicWrite(filepath.Join(s.cfg.DataDir, "state.json"), b)

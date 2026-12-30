@@ -1,0 +1,83 @@
+{
+  "info": {
+    "version": "v1",
+    "admin": true,
+    "credentialId": "admin",
+    "volumeId": "",
+    "image": "alpine:3.22",
+    "isolation": "docker",
+    "network": "none",
+    "sourceUrl": "/source.tar.gz",
+    "backupConfigured": false,
+    "backupOnline": false,
+    "runnerReady": true,
+    "features": [
+      "jobs",
+      "volumes",
+      "files",
+      "snapshots",
+      "terminal",
+      "credentials",
+      "operations",
+      "usage",
+      "pairing",
+      "future-feature"
+    ],
+    "limits": {
+      "cpus": 1,
+      "memoryMB": 512,
+      "timeoutSeconds": 300,
+      "outputBytes": 65536,
+      "volumeBytes": 1073741824,
+      "concurrent": 2,
+      "volumes": 32
+    },
+    "future": "ignore"
+  },
+  "request": { "command": ["echo", "报告", ""] },
+  "job": {
+    "id": "job_example",
+    "operationId": "op_example",
+    "state": "running",
+    "image": "alpine:3.22",
+    "network": "none",
+    "createdAt": "2026-12-29T00:01:00.000100001Z",
+    "cpus": 1,
+    "memoryMB": 256,
+    "timeoutSeconds": 60,
+    "stdout": "",
+    "stderr": "",
+    "truncated": false,
+    "exitCode": -1,
+    "cleanup": false
+  },
+  "futureVolume": {
+    "id": "v",
+    "state": "future",
+    "name": "draft",
+    "createdAt": "2026-12-29T00:00:00Z",
+    "unknown": 1
+  },
+  "terminal": { "data": "AP+A", "cursor": 3, "truncated": false, "closed": false },
+  "problem": { "error": { "code": "busy", "message": "Writer active" }, "operationId": "op_busy" },
+  "operation": {
+    "id": "op_example",
+    "state": "running",
+    "action": "job.start",
+    "resourceId": "job_example",
+    "createdAt": "2026-12-29T00:01:00Z"
+  },
+  "invalid": [
+    { "command": [] },
+    { "command": [""] },
+    { "command": ["run"], "image": "extra" },
+    { "command": ["run"], "cpus": 0 },
+    { "command": ["run"], "memoryMB": 31 },
+    { "command": ["run"], "timeoutSeconds": 0.5 }
+  ],
+  "uploads": [
+    { "size": 0, "allowed": true },
+    { "size": 16777216, "allowed": true },
+    { "size": 16777217, "allowed": false }
+  ]
+}

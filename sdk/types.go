@@ -6,10 +6,21 @@ package sdk
 
 import "time"
 
+// OperatorUsage describes the current daemon process. LastCheckpointPoint
+// refers to a verified live whole-service generation, never a volume snapshot.
+type OperatorUsage struct {
+	Production           bool       `json:"production"`
+	StateRevision        uint64     `json:"stateRevision"`
+	CheckpointPhase      string     `json:"checkpointPhase,omitempty"`
+	LastCheckpointPoint  *time.Time `json:"lastCheckpointPoint,omitempty"`
+	LastCheckpointFailed bool       `json:"lastCheckpointFailed,omitempty"`
+}
+
 // Usage is an administrator's overview of this installation. Allocated
 // capacity and actual processor usage are distinct measures.
 type Usage struct {
-	Jobs struct {
+	Operator *OperatorUsage `json:"operator,omitempty"`
+	Jobs     struct {
 		Completed      int64 `json:"completed"`
 		Succeeded      int64 `json:"succeeded"`
 		Interrupted    int64 `json:"interrupted"`
@@ -75,11 +86,18 @@ type Deletion struct {
 	Deleted bool   `json:"deleted"`
 }
 
+// Snapshot includes optional readback evidence. A nil VerifiedAt means
+// the server supplied no verification time. Invalid takes precedence.
 type Snapshot struct {
-	ID        string    `json:"id"`
-	VolumeID  string    `json:"volumeId"`
-	CreatedAt time.Time `json:"createdAt"`
-	Automatic bool      `json:"automatic"`
+	ID            string     `json:"id"`
+	VolumeID      string     `json:"volumeId"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	Automatic     bool       `json:"automatic"`
+	Generation    uint64     `json:"generation,omitempty"`
+	StateRevision uint64     `json:"stateRevision,omitempty"`
+	VerifiedAt    *time.Time `json:"verifiedAt,omitempty"`
+	Digest        string     `json:"sha256,omitempty"`
+	Invalid       bool       `json:"invalid,omitempty"`
 }
 
 // JobRequest runs Command as argv inside the runner. An empty VolumeID

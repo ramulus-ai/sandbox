@@ -61,11 +61,13 @@ func (s *Server) usage() reply {
 		"jobs": s.db.Usage, "running": running, "cleanupPending": fenced, "volumes": len(s.db.Volumes),
 		"snapshots": len(s.db.Snapshots), "changedVolumes": dirty, "backupWarnings": late, "backupErrors": failed,
 		"backupConfigured": s.cfg.BackupDir != "", "backupOnline": s.cfg.BackupDir != "" && s.backupOnline(),
-		"admissionPaused": s.backupsLate(),
+		"admissionPaused": s.checkpoint.done != nil || s.backupsLate() || s.guard != nil && (!s.backupWritable() || !s.guard.localCapacity(s.transferBytes)),
+		"operator":        s.diagnostics(),
 	})
 }
 
 func (v *Volume) changed() {
+	v.Generation++
 	if v.DirtySince == nil {
 		t := now()
 		v.DirtySince = &t
@@ -76,7 +78,7 @@ func (s *Server) backupsLate() bool {
 		return false
 	}
 	for _, v := range s.db.Volumes {
-		if v.DirtySince != nil && time.Since(*v.DirtySince) >= 15*time.Minute {
+		if v.DirtySince != nil && time.Since(*v.DirtySince) >= protectionWindow {
 			return true
 		}
 	}
@@ -95,7 +97,7 @@ func (s *Server) bindBackup(root string) error {
 	if err != nil || !info.IsDir() {
 		return errors.New("create or mount the backup directory first")
 	}
-	marker, err := secret(filepath.Join(root, storeMarker), true)
+	marker, err := secret(filepath.Join(root, storeMarker), !s.cfg.Production)
 	if err != nil {
 		return err
 	}
@@ -103,11 +105,24 @@ func (s *Server) bindBackup(root string) error {
 	return nil
 }
 func (s *Server) backupOnline() bool {
+	if s.guard != nil {
+		last := s.guard.target.Load()
+		return last != nil && last.online && time.Since(last.checked) <= 90*time.Second
+	}
 	if s.cfg.BackupDir == "" {
 		return s.db.BackupID == ""
 	}
 	marker, err := secret(filepath.Join(s.store.BackupRoot, storeMarker), false)
 	return err == nil && marker == s.db.BackupID
+}
+
+func (s *Server) backupWritable() bool {
+	if s.guard == nil {
+		return s.backupOnline()
+	}
+	last := s.guard.target.Load()
+	return last != nil && last.online && time.Since(last.checked) <= 90*time.Second &&
+		(disk{available: last.available, free: last.free}).fits(s.guard.archiveSize())
 }
 
 var backupOffline = fail(503, "backup_offline", "Reconnect the configured backup directory")

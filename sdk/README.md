@@ -123,7 +123,11 @@ printf 'work in progress\n' | ./bin/sandbox file put VOLUME_ID draft.txt -
 
 A job wakes its volume automatically. `volume wake VOLUME_ID` also works. A busy volume requires job cancellation or completion before stopping. Stopped volumes retain their files. Uploads accept up to 16 MiB per file. Replace the final `-` in `file put` with a local file path to upload from disk.
 
+Use `ListSnapshots` to check readback evidence. When supplied, `Generation` and `StateRevision` identify the captured state, `Digest` carries the server's SHA-256 value and `VerifiedAt` records the last successful check. A missing timestamp provides no verification. Honor `Invalid` even when an earlier check succeeded. A volume snapshot does not advance the whole-service recovery point.
+
 Snapshot restore and encrypted backup import create new volumes. Import requires the same recovery key on the destination server. Inspect the restored files before switching. **Deletion is permanent.** Review `file list`, stop the volume and ensure you have a verified backup first. Only administrators can use `volume delete VOLUME_ID --confirm VOLUME_ID` or `snapshot delete SNAPSHOT_ID --confirm SNAPSHOT_ID`. Snapshots survive volume deletion.
+
+Administrators can use `sandbox usage` to check a [live service checkpoint](../deploy/README.md#request-a-checkpoint-without-restarting-the-service). The Go client exposes optional process-local status through `Usage.Operator`. New jobs pause. File uploads can resume earlier on individual volumes. Any save accepted during copying is outside that recovery point. HTTP 429 `checkpoint_busy` carries no receipt. Check the original key after a lost response. Continue to use the original payload and key for a confirmed retry.
 
 ## Use the SDK
 

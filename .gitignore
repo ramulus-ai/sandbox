@@ -17,3 +17,11 @@
 .env.*
 *.tar.gz
 .DS_Store
+node_modules/
+dist/
+.vite/
+!/internal/web/ui/.vite/
+/internal/web/ui/.vite/*
+!/internal/web/ui/.vite/manifest.json
+coverage/
+*.tsbuildinfo

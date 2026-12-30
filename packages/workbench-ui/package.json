@@ -1,0 +1,44 @@
+{
+  "name": "@sandbox/workbench-ui",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --maxWorkers=2"
+  },
+  "dependencies": {
+    "@sandbox/i18n": "workspace:*",
+    "@sandbox/sdk": "workspace:*",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "zustand": "catalog:",
+    "@tanstack/react-virtual": "catalog:",
+    "@codemirror/state": "catalog:",
+    "@codemirror/view": "catalog:",
+    "@codemirror/commands": "catalog:",
+    "@codemirror/search": "catalog:",
+    "@codemirror/language": "catalog:",
+    "@codemirror/language-data": "catalog:",
+    "@lezer/highlight": "catalog:",
+    "@codemirror/autocomplete": "catalog:",
+    "@xterm/xterm": "catalog:",
+    "@xterm/addon-fit": "catalog:",
+    "@xterm/addon-search": "catalog:",
+    "@xterm/addon-unicode11": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@testing-library/react": "catalog:",
+    "@testing-library/dom": "catalog:",
+    "vitest": "catalog:",
+    "happy-dom": "catalog:"
+  },
+  "exports": {
+    ".": "./src/index.tsx",
+    "./styles.css": "./src/styles/index.css"
+  }
+}

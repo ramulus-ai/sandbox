@@ -10,13 +10,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/ramulus-ai/sandbox/internal/runner"
 )
 
 // A line-oriented pipe to a single shell inside an already limited job. The
 // shell belongs to the job rather than to an HTTP connection. No host PTY or
 // shell is opened. Each write gets an independent, durable operation receipt.
-type executor interface {
-	Exec(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error
+type shellBackend interface {
+	RunShell(context.Context, *runner.ShellTarget, io.Reader, io.Writer) error
 }
 
 type terminal struct {
@@ -45,12 +47,12 @@ func (t *terminal) Write(b []byte) (int, error) {
 	return n, nil
 }
 
-func (s *Server) openShell(target string) (*terminal, error) {
+func (s *Server) openShell(target string, job *jobRuntime) (*terminal, error) {
 	in, out, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
+	ctx, cancel := context.WithCancel(job.ctx)
 	t := &terminal{input: make(chan string, 8), limit: s.cfg.Limits.OutputBytes, cancel: cancel}
 	if s.shells == nil {
 		s.shells = map[string]*terminal{}
@@ -75,7 +77,7 @@ func (s *Server) openShell(target string) (*terminal, error) {
 		defer s.wg.Done()
 		defer in.Close()
 		defer cancel()
-		err := s.backend.(executor).Exec(ctx, target, []string{"sh"}, in, t, t)
+		err := s.backend.(shellBackend).RunShell(ctx, job.shell, in, t)
 		if err != nil && ctx.Err() == nil {
 			io.WriteString(t, "\n[Shell disconnected. Check the running task before sending more input.]\n")
 		}
@@ -96,14 +98,12 @@ func (s *Server) canAttach(p principal, key string) bool {
 }
 
 func (s *Server) sendInput(q request) reply {
-	if _, ok := s.backend.(executor); !ok {
+	if _, ok := s.backend.(shellBackend); !ok {
 		return fail(501, "unsupported", "Shell access unavailable")
 	}
-	if !s.canAttach(q.principal, q.target) {
-		return missing
-	}
-	if s.db.Jobs[q.target].State != "running" {
-		return fail(409, "finished", "Task is no longer running")
+	job, problem := s.attachment(q.principal, q.target)
+	if job == nil {
+		return problem
 	}
 	var data struct {
 		Input *string `json:"input"`
@@ -117,13 +117,16 @@ func (s *Server) sendInput(q request) reply {
 	term := s.shells[q.target]
 	if term == nil {
 		var err error
-		term, err = s.openShell(q.target)
+		term, err = s.openShell(q.target, job)
 		if err != nil {
 			return fail(503, "shell_error", "Could not open the task shell")
 		}
 	}
 	term.mu.Lock()
 	defer term.mu.Unlock()
+	if job.ctx.Err() != nil {
+		return fail(409, "finished", "Task is no longer running")
+	}
 	if term.closed {
 		return fail(409, "shell_closed", "Task shell has exited")
 	}
@@ -169,8 +172,14 @@ func (s *Server) shellOutput(p principal, r *http.Request) reply {
 
 func (s *Server) features() []string {
 	features := []string{"jobs", "files", "volumes", "snapshots", "credentials", "operations", "pairing", "usage"}
-	if _, ok := s.backend.(executor); ok {
+	if _, ok := s.backend.(shellBackend); ok {
 		features = append(features, "terminal")
+	}
+	if _, ok := s.backend.(ptyBackend); ok && s.cfg.PTY {
+		features = append(features, "pty")
+	}
+	if s.cfg.PreviewListen != "" {
+		features = append(features, "preview")
 	}
 	return features
 }

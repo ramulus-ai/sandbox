@@ -60,7 +60,7 @@ type fixture struct {
 	t     *testing.T
 }
 
-func setup(t *testing.T, cfg Config, e *testEngine) *fixture {
+func setup(t *testing.T, cfg Config, e Backend) *fixture {
 	t.Helper()
 	s, err := Open(cfg, e)
 	if err != nil {

@@ -4,7 +4,10 @@ package volume
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -79,12 +82,23 @@ func (s Store) backups(snapshot string, create bool) (*os.Root, error) {
 	if err := separate(backup, data); err != nil {
 		return nil, err
 	}
-	return storageRoot(s.BackupRoot, create)
+	root, err := storageRoot(s.BackupRoot, create && s.CheckBackup == nil)
+	if err == nil && s.CheckBackup != nil {
+		if err = s.CheckBackup(root); err != nil {
+			root.Close()
+			return nil, err
+		}
+	}
+	return root, err
 }
 
 // Snapshot saves a new immutable archive bound to snapshot. Read back and
 // verify the staged ciphertext before making its name visible.
 func (s Store) Snapshot(ctx context.Context, id, snapshot string) error {
+	return s.snapshot(ctx, id, snapshot, nil)
+}
+
+func (s Store) snapshot(ctx context.Context, id, snapshot string, view *PinnedWorkspace) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -98,7 +112,7 @@ func (s Store) Snapshot(ctx context.Context, id, snapshot string) error {
 	defer backups.Close()
 	return publish(ctx, backups, snapshot, false, func(tmp *os.Root) error {
 		err := writeFile(tmp, staged, 0600, func(f *os.File) error {
-			return s.pack(ctx, id, snapshot, f)
+			return s.pack(ctx, id, snapshot, f, view)
 		})
 		if err != nil {
 			return err
@@ -115,6 +129,12 @@ func (s Store) Snapshot(ctx context.Context, id, snapshot string) error {
 // Restore can use the backup directory and key alone on a replacement host.
 // The old volume and its metadata are never opened.
 func (s Store) Restore(ctx context.Context, snapshot, newID string) error {
+	return s.RestoreVerified(ctx, snapshot, newID, "")
+}
+
+// RestoreVerified binds a restore to an independently retained generation
+// digest. Check the same stream that populates the unpublished workspace.
+func (s Store) RestoreVerified(ctx context.Context, snapshot, newID, digest string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -133,7 +153,17 @@ func (s Store) Restore(ctx context.Context, snapshot, newID string) error {
 	}
 	defer f.Close()
 	return s.create(ctx, newID, func(root *os.Root) error {
-		return s.unpack(ctx, snapshot, f, root)
+		if digest == "" {
+			return s.unpack(ctx, snapshot, f, root)
+		}
+		h := sha256.New()
+		if err := s.unpack(ctx, snapshot, io.TeeReader(f, h), root); err != nil {
+			return err
+		}
+		if hex.EncodeToString(h.Sum(nil)) != digest {
+			return ErrArchive
+		}
+		return nil
 	})
 }
 

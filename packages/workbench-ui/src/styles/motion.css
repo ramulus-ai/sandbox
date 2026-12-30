@@ -1,0 +1,50 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    transition: background-color var(--theme);
+  }
+  button,
+  .button,
+  input,
+  select,
+  textarea {
+    transition:
+      transform var(--press) var(--ease),
+      background-color var(--switch),
+      box-shadow var(--switch);
+  }
+  button:active:enabled,
+  .button:active {
+    transform: scale(0.976);
+  }
+  .toggle i::before,
+  .disclosure svg {
+    transition: transform var(--switch) var(--ease);
+  }
+  .status:is([data-state="running"], [data-state="syncing"])::before {
+    animation: pulse var(--pulse) infinite;
+  }
+  .loading {
+    animation: appear var(--enter) 150ms backwards;
+  }
+  .content,
+  .inspector,
+  .connect-card {
+    animation: appear var(--enter) var(--ease);
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.38;
+  }
+}

@@ -5,7 +5,9 @@ package web
 
 import (
 	"bytes"
+	"crypto/rand"
 	"embed"
+	"encoding/base64"
 	"io/fs"
 	"net/http"
 	"path"
@@ -14,6 +16,7 @@ import (
 )
 
 //go:embed static/*.html static/*.css static/*.js static/*.svg
+//go:embed ui/index.html ui/boot.js ui/leaf.svg ui/assets/*.js ui/assets/*.css
 var assets embed.FS
 
 const policy = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -35,10 +38,22 @@ func Handler() http.Handler {
 		}
 
 		name := strings.TrimPrefix(r.URL.Path, "/")
-		if name == "" || name == "index.html" {
+		switch {
+		case name == "" || name == "index.html":
+			name = "ui/index.html"
+		case name == "classic" || name == "classic/":
 			name = "static/index.html"
+		case strings.HasPrefix(name, "static/ui/assets/") || name == "static/ui/boot.js" || name == "static/ui/leaf.svg":
+			name = strings.TrimPrefix(name, "static/")
+			if strings.HasPrefix(name, "ui/assets/") {
+				h.Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+		case strings.HasPrefix(name, "static/"):
+		default:
+			http.NotFound(w, r)
+			return
 		}
-		if !strings.HasPrefix(name, "static/") || !fs.ValidPath(name) {
+		if !fs.ValidPath(name) {
 			http.NotFound(w, r)
 			return
 		}
@@ -46,6 +61,15 @@ func Handler() http.Handler {
 		if err != nil {
 			http.NotFound(w, r)
 			return
+		}
+		if name == "ui/index.html" {
+			// An unpredictable per-response nonce authorizes only the workbench's editor and terminal styles.
+			var random [24]byte
+			rand.Read(random[:])
+			nonce := base64.StdEncoding.EncodeToString(random[:])
+			h.Set("Content-Security-Policy", strings.Replace(policy, "style-src 'self'", "style-src 'self' 'nonce-"+nonce+"'", 1))
+			h.Set("Cache-Control", "no-store")
+			data = bytes.ReplaceAll(data, []byte("SANDBOX_STYLE_NONCE"), []byte(nonce))
 		}
 		http.ServeContent(w, r, path.Base(name), time.Time{}, bytes.NewReader(data))
 	})

@@ -22,6 +22,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/ramulus-ai/sandbox/internal/volume"
 )
 
 type problem struct {
@@ -32,6 +34,7 @@ type reply struct {
 	status int
 	data   any
 	file   *os.File
+	etag   string
 }
 
 func success(data any) reply { return reply{status: 200, data: data} }
@@ -58,6 +61,12 @@ func encode(data any) json.RawMessage {
 	return b
 }
 func (p reply) write(w http.ResponseWriter) {
+	if p.status == 429 {
+		w.Header().Set("Retry-After", "5")
+	}
+	if p.etag != "" {
+		w.Header().Set("ETag", p.etag)
+	}
 	if p.file != nil {
 		defer p.file.Close()
 		w.Header().Set("Content-Type", "application/octet-stream")
@@ -107,6 +116,7 @@ func (s *Server) auth(r *http.Request) (principal, bool) {
 }
 func (s *Server) Handler(ui, source http.Handler) http.Handler {
 	m := http.NewServeMux()
+	s.interactiveRoutes(m)
 	m.Handle("GET /", ui)
 	m.Handle("GET /source.tar.gz", source)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -123,9 +133,14 @@ func (s *Server) Handler(ui, source http.Handler) http.Handler {
 		m.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { s.pair(w, r).write(w) })
 	}
 	m.HandleFunc("GET /v1/", func(w http.ResponseWriter, r *http.Request) { missing.write(w) })
-	for _, route := range []string{"info", "usage", "volumes", "volumes/{id}", "volumes/{id}/file", "volumes/{id}/files", "volumes/{id}/export", "jobs", "jobs/{id}", "jobs/{id}/terminal", "snapshots", "credentials", "operations", "operations/{id}", "operations/by-key/{key}"} {
+	for _, route := range []string{"info", "usage", "templates", "volumes", "volumes/{id}", "volumes/{id}/file", "volumes/{id}/file-revision", "volumes/{id}/files", "volumes/{id}/export", "jobs", "jobs/{id}", "jobs/{id}/terminal", "snapshots", "credentials", "operations", "operations/{id}", "operations/by-key/{key}"} {
 		m.HandleFunc("GET /v1/"+route, func(w http.ResponseWriter, r *http.Request) {
 			out := s.read(r, route)
+			if r.Method == http.MethodHead && route == "info" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(out.status)
+				return
+			}
 			out.write(w)
 		})
 	}
@@ -134,7 +149,9 @@ func (s *Server) Handler(ui, source http.Handler) http.Handler {
 		"POST /v1/volumes/{id}/wake": "volume.wake", "POST /v1/volumes/{id}/stop": "volume.stop",
 		"POST /v1/volumes/{id}/snapshots": "snapshot.create", "POST /v1/snapshots/{id}/restore": "snapshot.restore",
 		"POST /v1/snapshots/{id}/delete": "snapshot.delete", "PUT /v1/volumes/{id}/file": "file.put",
-		"POST /v1/jobs/{id}/terminal": "job.input", "POST /v1/jobs": "job.start", "POST /v1/jobs/{id}/cancel": "job.cancel",
+		"PUT /v1/volumes/{id}/file-revision": "file.revise",
+		"POST /v1/template-runs":             "template.run",
+		"POST /v1/jobs/{id}/terminal":        "job.input", "POST /v1/jobs": "job.start", "POST /v1/jobs/{id}/cancel": "job.cancel",
 		"POST /v1/pairing/approve": "credential.pair", "POST /v1/credentials": "credential.issue", "POST /v1/credentials/{id}/revoke": "credential.revoke",
 	} {
 		m.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -149,21 +166,33 @@ func (s *Server) Handler(ui, source http.Handler) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Link", "</source.tar.gz>; rel=\"source\"")
+		release, ok := s.reserveTransfer(r)
+		if !ok {
+			storagePressure.write(w)
+			return
+		}
+		if release != nil {
+			defer release()
+		}
 		m.ServeHTTP(w, r)
 	})
 }
 
 type request struct {
 	principal
+	origin        string
 	runnerReady   bool
 	target, query string
 	body          []byte
 	upload        *os.File
+	revision      *volume.Condition
+	template      *templateIntent
 	size          int64
 	op            *receipt
 }
 
-func (s *Server) mutate(w http.ResponseWriter, r *http.Request, action string) reply {
+func (s *Server) mutate(w http.ResponseWriter, r *http.Request, action string) (result reply) {
+	defer s.metrics.observe(time.Now(), &result)
 	s.mu.Lock()
 	_, ok := s.auth(r)
 	s.mu.Unlock()
@@ -174,14 +203,24 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, action string) r
 	if !keyFormat.MatchString(key) {
 		return fail(400, "invalid_key", "Supply an Idempotency-Key of 8 to 128 safe characters")
 	}
-	q := request{target: r.PathValue("id")}
+	q := request{target: r.PathValue("id"), origin: r.Header.Get("Origin")}
 	h := sha256.New()
 	raw, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return invalid
 	}
 	switch action {
-	case "file.put", "volume.import":
+	case "file.put", "file.revise", "volume.import":
+		if action == "file.revise" {
+			if s.cfg.DisableFileRevisions {
+				return missing
+			}
+			match, problem := revisionHeader(r.Header)
+			if problem.status != 0 {
+				return problem
+			}
+			q.revision = &volume.Condition{Match: match}
+		}
 		name, limit := "path", int64(16<<20)
 		if action == "volume.import" {
 			name = "name"
@@ -191,6 +230,9 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, action string) r
 			return invalid
 		}
 		q.query = raw.Get(name)
+		if q.revision != nil && !utf8.ValidString(q.query) {
+			return invalid
+		}
 		f, e := s.spool(io.TeeReader(http.MaxBytesReader(w, r.Body, limit), h))
 		if e != nil {
 			var maxErr *http.MaxBytesError
@@ -223,10 +265,19 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, action string) r
 		}
 		h.Write(encode(object))
 	}
-	fingerprint := hash(encode([]string{action, q.target, q.query, hex.EncodeToString(h.Sum(nil))}))
+	digest := h.Sum(nil)
+	intent := []string{action, q.target, q.query, hex.EncodeToString(digest)}
+	if q.revision != nil {
+		q.revision.SHA256 = [sha256.Size]byte(digest)
+		// "*" and quoted tags are disjoint. Preserve all legacy fingerprints.
+		intent = append(intent, q.revision.Match)
+	}
+	fingerprint := hash(encode(intent))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var keyHash string
+	var probedCopy chan struct{}
+	var keyErr error
 	// A stalled Docker daemon must not block revocation, file reads or job
 	// cancellation. Check authority and idempotency again after probing.
 	for probed := false; ; probed = true {
@@ -242,15 +293,50 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, action string) r
 		if e != nil {
 			return storageFault
 		}
-		if prior != nil {
-			if prior.Fingerprint != fingerprint {
-				return fail(409, "key_conflict", "This key was used with different parameters")
+		if prior != nil && prior.Fingerprint != fingerprint {
+			return fail(409, "key_conflict", "This key was used with different parameters")
+		}
+		if action == "template.run" {
+			if !probed {
+				var problem reply
+				q.template, problem = s.templateIntent(q.body)
+				if problem.status != 0 {
+					return problem
+				}
 			}
+			if !q.allows(q.template.launch.VolumeID) {
+				return missing
+			}
+		}
+		if prior != nil {
 			w.Header().Set("X-Operation-Id", prior.ID)
 			if prior.Status == 0 {
 				return fail(409, "pending", "Check the original operation before retrying")
 			}
-			return reply{status: prior.Status, data: prior.Response}
+			return reply{status: prior.Status, data: prior.Response, etag: prior.ETag}
+		}
+		// Replays have already returned. Probe paths loop through this check
+		// again before admitting a new effect or persisting its key.
+		if s.checkpointBlocks(action, q) {
+			return checkpointBusy
+		}
+		if fileWrite(action) && s.guard != nil && s.checkpoint.phase == copying {
+			// Key custody can live on a separate device. Probe without mu
+			// and repeat auth, replay and budget checks for the same copy.
+			if probedCopy != s.checkpoint.done {
+				probedCopy = s.checkpoint.done
+				s.mu.Unlock()
+				keyErr = s.verifyKey()
+				s.mu.Lock()
+				continue
+			}
+			if keyErr != nil {
+				return checkpointBusy
+			}
+		}
+		if !probed && q.template != nil {
+			s.probeTemplate(&q)
+			continue
 		}
 		if probed || (action != "job.start" && action != "volume.wake") {
 			break
@@ -258,6 +344,16 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, action string) r
 		s.mu.Unlock()
 		q.runnerReady = s.ready()
 		s.mu.Lock()
+	}
+	if s.statePressure(action) {
+		return storagePressure
+	}
+	// Close cancels the server and takes mu before waiting. Keep the
+	// directory lock through the final save, even if an effect drops mu.
+	s.wg.Add(1)
+	defer s.wg.Done()
+	if s.checkpoint.phase == copying && fileWrite(action) {
+		s.checkpoint.fileWrites++
 	}
 	op := &receipt{Operation: Operation{ID: id("op"), Action: action, ResourceID: q.target, State: "running", CreatedAt: now()}, Actor: q.id, KeyHash: keyHash, Fingerprint: fingerprint}
 	q.op = op
@@ -277,9 +373,13 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, action string) r
 			op.Error = out.data.(map[string]problem)["error"].Code
 		}
 	}
+	op.ETag = out.etag
 	op.Status = out.status
 	if action == "credential.issue" && out.status == 201 {
 		replay := fail(409, "token_already_issued", "The secret was only shown once. Revoke it before issuing a replacement")
+		op.Status, op.Response = replay.status, encode(replay.data)
+	} else if (action == "job.pty" || action == "job.preview") && out.status == 201 {
+		replay := fail(409, "ticket_already_issued", "Request a fresh attachment ticket")
 		op.Status, op.Response = replay.status, encode(replay.data)
 	} else {
 		op.Response = encode(out.data)
@@ -315,10 +415,14 @@ func (s *Server) archived(name string) (*receipt, error) {
 	return &op, nil
 }
 
+const hotReceiptLimit = 512
+
 // Move cold receipts out of the hot state file without ever silently reusing
 // an idempotency key. Both lookups stay available after process restarts.
 func (s *Server) archive() error {
-	if len(s.db.Receipts) <= 512 {
+	// The checkpoint walks the immutable cold indexes without the metadata
+	// lock. Keep later file and revocation receipts hot until copying ends.
+	if s.checkpoint.phase == copying || len(s.db.Receipts) <= hotReceiptLimit {
 		return nil
 	}
 	ops := make([]*receipt, 0, len(s.db.Receipts))

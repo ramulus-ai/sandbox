@@ -229,7 +229,7 @@ func TestArchiveLimits(t *testing.T) {
 	}
 	children(t, s.Root, volID)
 	children(t, s.BackupRoot, snapID)
-	for _, used := range []usage{{count: maxEntries}, {names: maxNames}, {bytes: math.MaxInt64}} {
+	for _, used := range []usage{{count: MaxEntries}, {names: maxNames}, {bytes: math.MaxInt64}} {
 		if !errors.Is(used.add("z", 1, math.MaxInt64), ErrLimit) {
 			t.Fatal("limit bypass")
 		}
