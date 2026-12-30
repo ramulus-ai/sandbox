@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	maxEntries = 100_000  // Includes directories, even empty ones.
+	// MaxEntries bounds each archive and counts all directories, including empty ones.
+	MaxEntries = 100_000
 	maxNames   = 16 << 20 // Total bytes of relative paths.
 	maxPath    = 4095
 	maxDepth   = 64
@@ -183,7 +184,7 @@ type usage struct {
 }
 
 func (u *usage) add(name string, size, limit int64) error {
-	if u.count >= maxEntries || len(name) > maxNames-u.names || size < 0 || u.bytes > limit || size > limit-u.bytes {
+	if u.count >= MaxEntries || len(name) > maxNames-u.names || size < 0 || u.bytes > limit || size > limit-u.bytes {
 		return ErrLimit
 	}
 	u.count++

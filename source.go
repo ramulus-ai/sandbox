@@ -16,9 +16,22 @@ import (
 )
 
 //go:embed go.mod *.go README*.md SECURITY.md CONTRIBUTING.md THIRD_PARTY_NOTICES.md LICENSE LICENSES/*.txt
-//go:embed Makefile scripts/*.sh deploy/*.service deploy/README.md api/*.md
-//go:embed cmd/*/*.go internal/*/*.go internal/web/static/*.js internal/web/static/*.html
+//go:embed Makefile scripts/*.sh deploy/*.service deploy/*.md scripts/*.mjs conformance/*.mjs conformance/*.md knip.json api/*.md
+//go:embed cmd/*/*.go internal/*/*.go internal/hardware/guest/*.go internal/hardware/cmd/*/*.go internal/web/static/*.js internal/web/static/*.html
 //go:embed internal/web/static/*.svg internal/web/static/*.css internal/web/*.mjs conformance/*.go sdk/*.go sdk/*.md examples/*/*.go
+//go:embed internal/web/ui/.vite/manifest.json
+//go:embed internal/web/ui/index.html internal/web/ui/boot.js internal/web/ui/leaf.svg internal/web/ui/assets/*.js internal/web/ui/assets/*.css
+//go:embed .node-version package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig*.json biome.json
+//go:embed apps/web/*.md packages/i18n/*.md packages/workbench-ui/*.md
+//go:embed apps/web/*.json apps/web/*.ts apps/web/index.html apps/web/public/*.js apps/web/public/*.svg apps/web/src/*.ts
+//go:embed packages/i18n/*.json packages/i18n/src/*.ts packages/workbench-ui/*.json
+//go:embed packages/workbench-ui/src/*.ts packages/workbench-ui/src/*.tsx packages/workbench-ui/src/styles/*.css
+//go:embed packages/workbench-ui/src/*/*.ts packages/workbench-ui/src/*/*.tsx packages/workbench-ui/src/features/*/*.ts packages/workbench-ui/src/features/*/*.tsx
+//go:embed api/contracts/*.json api/contracts/LICENSE api/contracts/src/*.ts sdk/typescript/*.json sdk/typescript/LICENSE sdk/typescript/src/*.ts
+//go:embed api/contracts/*.go api/contracts/*.md api/contracts/test/*.ts api/contracts/samples/*.json
+//go:embed sdk/typescript/*.md sdk/typescript/test/*.ts examples/typescript/*.mjs examples/typescript/*.json examples/typescript/*.md examples/typescript/src/*.ts examples/typescript/test/*.ts
+//go:embed apps/control-plane/*.json apps/control-plane/*.md apps/control-plane/src/*.ts apps/control-plane/migrations/*.sql apps/control-plane/test/*.ts
+//go:embed packages/control/*.json packages/control/*.md packages/control/src/*.ts packages/control/src/*/*.ts packages/control/test/*.ts
 var source embed.FS
 
 func Source(w http.ResponseWriter, r *http.Request) {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
 	"slices"
 	"strconv"
@@ -25,11 +26,14 @@ func (c *client) create(ctx context.Context, s Spec, attempt string) (string, er
 		"--network=none", "--ipc=private", "--cgroupns=private", "--read-only",
 		"--cpus", strconv.Itoa(s.CPUs), "--memory", memory, "--memory-swap", memory,
 		"--pids-limit", strconv.Itoa(s.Pids), "--ulimit=nofile=1024:1024", "--ulimit=core=0:0",
-		"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
-		"--mount", "type=bind,source=" + s.Workspace + ",target=" + workdir + ",bind-recursive=disabled",
-		"--workdir", workdir, "--env", "HOME=/tmp", "--entrypoint=" + s.Command[0],
-		"--", s.Image,
 	}
+	if s.template == nil {
+		args = append(args, "--tmpfs", "/tmp:"+tmpOptions,
+			"--mount", "type=bind,source="+s.Workspace+",target="+workdir+",bind-recursive=disabled")
+	} else {
+		args = append(args, s.template.mountArgs(s.Workspace)...)
+	}
+	args = append(args, "--workdir", workdir, "--env", "HOME=/tmp", "--entrypoint="+s.Command[0], "--", s.Image)
 	out, err := c.call(ctx, append(args, s.Command[1:]...)...)
 	if err != nil {
 		return "", fmt.Errorf("create job with preloaded image: %w", err)
@@ -53,10 +57,10 @@ func (c *client) create(ctx context.Context, s Spec, attempt string) (string, er
 // VOLUME directives could otherwise introduce additional writable mounts.
 func verifyContainer(out, id string, s Spec, attempt string) error {
 	var container struct {
-		ID, Name, Path string
-		Args           []string
-		State          struct{ Status string }
-		Config         struct {
+		ID, Name, Path, Image string
+		Args                  []string
+		State                 struct{ Status string }
+		Config                struct {
 			Labels           map[string]string
 			User, WorkingDir string
 			Volumes          map[string]json.RawMessage
@@ -67,8 +71,11 @@ func verifyContainer(out, id string, s Spec, attempt string) error {
 			ReadonlyRootfs, Privileged                  bool
 			CapDrop, CapAdd, SecurityOpt                []string
 			LogConfig                                   struct{ Type string }
+			Tmpfs                                       map[string]string
+			Binds, VolumesFrom                          []string
 			Mounts                                      []struct {
 				Type, Source, Target string
+				ReadOnly             bool
 				BindOptions          struct{ NonRecursive bool }
 			}
 		}
@@ -100,18 +107,38 @@ func verifyContainer(out, id string, s Spec, attempt string) error {
 		!(slices.Contains(host.SecurityOpt, "no-new-privileges=true") || slices.Contains(host.SecurityOpt, "no-new-privileges")) {
 		return errors.New("Docker did not enforce job isolation")
 	}
-	if len(cfg.Volumes) != 0 || len(container.Mounts) != 1 {
-		return errors.New("only the workspace bind mount is allowed, use an image without volumes")
+	if len(cfg.Volumes) != 0 || len(host.Binds) != 0 || len(host.VolumesFrom) != 0 {
+		return errors.New("unexpected additional Docker mounts")
 	}
-	mount := container.Mounts[0]
-	if mount.Type != "bind" || mount.Destination != workdir || !mount.RW ||
-		!workspaceSource(mount.Source, s.Workspace) || len(host.Mounts) != 1 {
-		return errors.New("unexpected workspace mount")
+	type bind struct {
+		source   string
+		readOnly bool
 	}
-	bind := host.Mounts[0]
-	if bind.Type != "bind" || bind.Target != workdir || !workspaceSource(bind.Source, s.Workspace) ||
-		!bind.BindOptions.NonRecursive {
-		return errors.New("Docker did not apply the non-recursive workspace bind")
+	expected := map[string]bind{workdir: {s.Workspace, false}}
+	if s.template != nil {
+		if container.Image != s.template.profile.Image || !maps.Equal(host.Tmpfs, s.template.tmpfs()) {
+			return errors.New("Docker did not enforce the approved template image or temporary mounts")
+		}
+		expected = map[string]bind{"/source": {s.Workspace, true}, "/output": {s.template.output, false}}
+	}
+	if len(host.Mounts) != len(expected) || len(container.Mounts) != len(expected) {
+		return errors.New("unexpected workspace mounts")
+	}
+	requested := maps.Clone(expected)
+	for _, mount := range host.Mounts {
+		want, ok := requested[mount.Target]
+		if !ok || mount.Type != "bind" || !workspaceSource(mount.Source, want.source) ||
+			!mount.BindOptions.NonRecursive || mount.ReadOnly != want.readOnly {
+			return errors.New("Docker did not apply the non-recursive workspace bind")
+		}
+		delete(requested, mount.Target)
+	}
+	for _, mount := range container.Mounts {
+		want, ok := expected[mount.Destination]
+		if !ok || mount.Type != "bind" || !workspaceSource(mount.Source, want.source) || mount.RW == want.readOnly {
+			return errors.New("unexpected workspace mount")
+		}
+		delete(expected, mount.Destination)
 	}
 	return nil
 }

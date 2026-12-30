@@ -1,0 +1,97 @@
+{
+  "trial": 1,
+  "mode": "quiet",
+  "platform": "linux/arm64",
+  "binary": "6cec11937697d1292e655055fb5c9fcde04527218a08fc942dd97e62541906a9",
+  "catalog": "b436813658a543986593272c97cf63ebc675d6c698e1a347ace4708bffddafd8",
+  "point": "2026-12-29T23:05:14.499408813Z",
+  "fault": "2026-12-29T23:07:21.619Z",
+  "generationMs": 68610,
+  "rpoMs": 127120,
+  "maxGapMs": 69302,
+  "cadenceMet": false,
+  "afterPoint": 4,
+  "missingBytes": 16384,
+  "scopes": [
+    {
+      "scope": "single",
+      "attempts": [
+        {
+          "start": 1798585817738,
+          "readbackCount": 1,
+          "err": null
+        }
+      ],
+      "restoreMs": 20393,
+      "ready": "2026-12-29T23:10:30.202Z",
+      "rtoMs": 188583
+    },
+    {
+      "scope": "full",
+      "attempts": [
+        {
+          "start": 1798585911874,
+          "readbackCount": 6,
+          "err": "busy"
+        },
+        {
+          "start": 1798585996833,
+          "readbackCount": 4,
+          "err": "busy"
+        },
+        {
+          "start": 1798586149786,
+          "readbackCount": 8,
+          "err": null
+        }
+      ],
+      "restoreMs": 76641,
+      "ready": "2026-12-29T23:17:00.488Z",
+      "rtoMs": 578869
+    }
+  ],
+  "trace": [
+    {
+      "issued": "2026-12-29T23:05:14.46190923Z",
+      "confirmed": "2026-12-29T23:05:14.477967522Z",
+      "readback": "2026-12-29T23:05:14.479157563Z",
+      "bytes": 4096
+    },
+    {
+      "issued": "2026-12-29T23:05:34.578915323Z",
+      "refused": "checkpoint_busy"
+    },
+    {
+      "issued": "2026-12-29T23:05:54.647605416Z",
+      "refused": "checkpoint_busy"
+    },
+    {
+      "issued": "2026-12-29T23:06:14.6794078Z",
+      "refused": "checkpoint_busy"
+    },
+    {
+      "issued": "2026-12-29T23:06:23.758299888Z",
+      "confirmed": "2026-12-29T23:06:23.77990993Z",
+      "readback": "2026-12-29T23:06:23.785877596Z",
+      "bytes": 4096
+    },
+    {
+      "issued": "2026-12-29T23:06:42.794902772Z",
+      "confirmed": "2026-12-29T23:06:42.813770397Z",
+      "readback": "2026-12-29T23:06:42.814492439Z",
+      "bytes": 4096
+    },
+    {
+      "issued": "2026-12-29T23:07:01.83840549Z",
+      "confirmed": "2026-12-29T23:07:01.853260406Z",
+      "readback": "2026-12-29T23:07:01.854141698Z",
+      "bytes": 4096
+    },
+    {
+      "issued": "2026-12-29T23:07:20.85909704Z",
+      "confirmed": "2026-12-29T23:07:20.882473457Z",
+      "readback": "2026-12-29T23:07:20.883807082Z",
+      "bytes": 4096
+    }
+  ]
+}

@@ -23,6 +23,8 @@ import (
 // Workspace must be an absolute, dedicated directory with an exclusive writer.
 // OutputBytes is shared by stdout and stderr. MemoryMB is measured in MiB.
 type Spec struct {
+	template                          *templateRun
+	Shell                             *ShellTarget
 	ID, Image, Workspace, Network     string
 	Command                           []string
 	CPUs, MemoryMB, Pids, OutputBytes int
@@ -96,7 +98,11 @@ func (d Docker) Run(ctx context.Context, s Spec) (result Result, err error) {
 	}
 	defer c.close()
 	// Pin the checked local image so a retag cannot change what we launch.
-	if s.Image, err = c.checkImage(ctx, s.Image); err != nil {
+	var profile *Template
+	if s.template != nil {
+		profile = &s.template.profile
+	}
+	if s.Image, err = c.checkLocalImage(ctx, s.Image, profile); err != nil {
 		return result, err
 	}
 
@@ -131,6 +137,9 @@ func (d Docker) Run(ctx context.Context, s Spec) (result Result, err error) {
 	id, err = c.create(ctx, s, attempt)
 	if err != nil {
 		return result, err
+	}
+	if s.Shell != nil {
+		s.Shell.publish(c.host, s.ID, id, attempt)
 	}
 	output := capture{remaining: s.OutputBytes}
 	start := c.command(ctx, "container", "start", "--attach", id)
@@ -188,38 +197,58 @@ func (d Docker) Exec(ctx context.Context, id string, command []string, stdin io.
 		return err
 	}
 	defer c.close()
-	job, err := c.find(ctx, id)
+	job, err := c.running(ctx, id, 5*time.Second)
 	if err != nil {
 		return err
 	}
-	// A job is admitted before Docker has finished creating it. Wait for the
-	// verified container without ever retrying the user's actual command.
-	deadline := time.NewTimer(5 * time.Second)
-	defer deadline.Stop()
-	for job.state != "running" {
-		if job.state != "" && job.state != "created" {
-			return errors.New("job is not running")
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-deadline.C:
-			return errors.New("job is not running")
-		case <-time.After(100 * time.Millisecond):
-		}
-		job, err = c.find(ctx, id)
-		if err != nil {
-			return err
-		}
-	}
-	args := []string{"container", "exec", "--interactive", "--user", user(), "--workdir", workdir, "--", job.id}
+	return c.exec(ctx, job.id, command, stdin, stdout, stderr)
+}
+
+func (c *client) exec(ctx context.Context, container string, command []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	args := []string{"container", "exec", "--interactive", "--user", user(), "--workdir", workdir, "--", container}
 	cmd := c.command(ctx, append(args, command...)...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err = streamInput(cmd, stdin)
+	err := streamInput(cmd, stdin)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	return err
+}
+
+func (c *client) running(ctx context.Context, id string, wait time.Duration) (managed, error) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	return c.waitRunning(ctx, id, nil)
+}
+
+// Only the lookup is retried. An admitted job may not have a container yet.
+// A shell bound to a verified creation must never follow a replacement.
+func (c *client) waitRunning(ctx context.Context, id string, expected *managed) (managed, error) {
+	delay := 100 * time.Millisecond
+	for {
+		job, err := c.find(ctx, id)
+		if err != nil {
+			return managed{}, err
+		}
+		if expected != nil && (job.id != expected.id || job.attempt != expected.attempt) {
+			return managed{}, errors.New("job container changed")
+		}
+		switch job.state {
+		case "running":
+			return job, nil
+		case "", "created":
+		default:
+			return managed{}, errors.New("job is not running")
+		}
+		select {
+		case <-ctx.Done():
+			return managed{}, ctx.Err()
+		case <-time.After(delay):
+		}
+		if expected != nil {
+			delay = min(delay*2, time.Second)
+		}
+	}
 }
 
 // os/exec.Wait can otherwise block on a network or pipe read even after the

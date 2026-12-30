@@ -1,0 +1,22 @@
+{
+  "name": "@sandbox/examples",
+  "version": "0.1.0",
+  "description": "Sandbox build automation and IDE recovery examples",
+  "license": "Apache-2.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "check:consumer": "node check-consumer.mjs"
+  },
+  "dependencies": {
+    "@sandbox/sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

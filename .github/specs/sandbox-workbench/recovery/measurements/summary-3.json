@@ -1,0 +1,77 @@
+{
+  "trial": 3,
+  "mode": "quiet",
+  "platform": "linux/arm64",
+  "binary": "0b54c37e370002c586359eb966d8599759c0b842b0ec321387232a55d5955d9f",
+  "catalog": "ef48efba18787a3b70f1a5cf5ba81868c35f984f5feaaacb4f7feea1810d259f",
+  "point": "2026-12-29T23:36:29.438828981Z",
+  "fault": "2026-12-29T23:38:14.926Z",
+  "generationMs": 104628,
+  "rpoMs": 105488,
+  "maxGapMs": 104854,
+  "cadenceMet": false,
+  "afterPoint": 1,
+  "missingBytes": 4096,
+  "scopes": [
+    {
+      "scope": "single",
+      "attempts": [
+        {
+          "start": 1798587594409,
+          "readbackCount": 1,
+          "err": null
+        }
+      ],
+      "restoreMs": 74977,
+      "ready": "2026-12-29T23:40:05.514Z",
+      "rtoMs": 110588
+    },
+    {
+      "scope": "full",
+      "attempts": [
+        {
+          "start": 1798587702878,
+          "readbackCount": 8,
+          "err": null
+        }
+      ],
+      "restoreMs": 86810,
+      "ready": "2026-12-29T23:44:32.876Z",
+      "rtoMs": 377950
+    }
+  ],
+  "trace": [
+    {
+      "issued": "2026-12-29T23:36:29.334067439Z",
+      "confirmed": "2026-12-29T23:36:29.378307981Z",
+      "readback": "2026-12-29T23:36:29.381800564Z",
+      "bytes": 4096
+    },
+    {
+      "issued": "2026-12-29T23:36:49.439113657Z",
+      "refused": "checkpoint_busy"
+    },
+    {
+      "issued": "2026-12-29T23:37:09.595026376Z",
+      "refused": "checkpoint_busy"
+    },
+    {
+      "issued": "2026-12-29T23:37:29.724240886Z",
+      "refused": "checkpoint_busy"
+    },
+    {
+      "issued": "2026-12-29T23:37:49.84798452Z",
+      "refused": "checkpoint_busy"
+    },
+    {
+      "issued": "2026-12-29T23:38:09.96551528Z",
+      "refused": "checkpoint_busy"
+    },
+    {
+      "issued": "2026-12-29T23:38:14.217959657Z",
+      "confirmed": "2026-12-29T23:38:14.232943282Z",
+      "readback": "2026-12-29T23:38:14.233670574Z",
+      "bytes": 4096
+    }
+  ]
+}

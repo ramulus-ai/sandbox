@@ -2,7 +2,7 @@
 
 # Ramulus Sandbox
 
-Run a build in a disposable workspace or keep your files and come back from another device. The server, browser console, CLI and Go SDK work without an account, a license server, a cluster or a hosted API. Jobs use a local, preloaded Linux container image.
+Run a build in a disposable workspace or keep your files and come back from another device. The server, Workbench, CLI and Go and TypeScript SDKs work without an account, a license server, a cluster or a hosted API. Jobs use a local, preloaded Linux container image.
 
 ## First build
 
@@ -43,12 +43,35 @@ To connect another device, enable TLS on a trusted address using `-listen`, `-tl
 - A persistent volume has one writer. Stop leaves files intact. Starting another job reopens the same volume. Permanent removal requires an administrator, a stopped volume and an exact ID confirmation. Snapshots have a separate lifetime.
 - Snapshots are encrypted and read back before publication. By default they are local and manual. Set `-backup-dir` to a separate mounted destination when enabling automatic protection. Store `recovery.key` separately and test a fresh restore. Device grants stay with the original server.
 - The runner disables external networking, uses a read-only root, and limits CPUs, memory, processes and output. The workspace bind mount has a logical quota checked at file and job boundaries. Provision an independent filesystem quota for a hard write limit. Keep the Docker socket, data directory, backups and other processes out of task mounts. A container shares its kernel with the host. Use separate VMs for mutually untrusted tenants.
-- No egress policy backend, published preview ports, memory snapshots, cross-region failover or live multi-tenant scheduler are included. There is no default telemetry. Do not include credentials in job commands or output.
+
+## From a first run to a working project
+
+In **Workspaces**, choose a temporary task or keep files. Run the example, inspect the report and cleanup status, then open the generated file. Use the same workspace from a paired device. Files, runs, a terminal and backups share a view. The details pane shows whether changes still need a verified copy. On a phone use the bottom navigation and the details sheet.
+
+The [Workbench](packages/workbench-ui/README.md) is a self-contained React and TypeScript application with English and Simplified Chinese, system appearance and keyboard navigation. It ships in the Go binary. The [classic console](http://127.0.0.1:7460/classic) remains available on the standalone server. Save drafts and resolve pending writes before switching versions. The older view does not provide conditional editing.
+
+- [File revisions](api/file-revisions.md) protect text edits. If a file changes elsewhere, compare the versions and save a copy. An older server keeps the editor read-only. Review replacement warnings on uploads.
+- [Managed templates](api/templates.md) use preloaded images and disposable dependency mounts. An optional [verified input](api/templates.md#verified-input) lets the service fetch one approved file per run. The [offline restore rehearsal](deploy/template-rehearsal.md) checks that a project rebuilds from a lockfile without preserving an installed dependency tree.
+- [Interactive sessions](api/interactive.md) offer an optional PTY and a separate local preview origin. Preview is an authorized, bounded static response. Guest networking and public port forwarding stay disabled.
+- [TypeScript SDK](sdk/typescript/README.md) and [Go SDK](sdk/README.md) support independent IDEs, agents and automation. Start with the [standalone examples](examples/typescript/README.md) and [compatibility tests](conformance/README.md). No Ramulus installation is required.
+
+## Choose a deployment
+
+| Scope | Components and limits |
+| --- | --- |
+| Personal or trusted team | Start with one Go daemon and local Docker. No Node process, database, billing account or license server is required. No telemetry is enabled by default. |
+| Protected single host | Provision hard per-slot filesystems and an independent backup target before selecting [production mode](deploy/README.md#opt-in-protected-storage-on-one-trusted-linux-machine). Rehearse a full state recovery separately from restoring one volume. See the [measured capacity](deploy/capacity.md) and [load exercise](deploy/soak.md). |
+| Dedicated enterprise pilot | The optional [Node and Hono service](apps/control-plane/README.md) uses PostgreSQL, OIDC, scoped roles, service accounts, audit, queues, events and limits. Use [dedicated nodes](deploy/node.md), [single-project storage](deploy/node-storage.md) and [verified transfer copies](deploy/team-transfers.md). A restored copy never takes over the source automatically. |
+| Shared hosting | Keep admission closed. The [hardware adapter](deploy/hardware.md) requires approved infrastructure and an independent verifier. Use the [review checklist](deploy/hosting-review.md) before any decision. Cross-domain availability and settlement have no production sign-off here. |
+
+Plan [operator approvals](deploy/team-operator.md), [database recovery](deploy/team-recovery.md) and [cost comparison](deploy/costs.md) for a dedicated installation. Replace example prices and workloads with your own records before making a purchase or margin decision. No memory snapshots or transparent cross-region failover are promised. Keep credentials out of job commands and output.
+
+For a two-window usage export, the offline operator offers `ledger` for v1 JSON and [`ledger-stream`](deploy/team-operator.md#stream-a-v2-capture) for a private v2 NDJSON file with up to 2,000,000 deliveries.
 
 ## Build, operate and extend
 
-[HTTP v1](api/README.md) · [SDK and CLI](sdk/README.md) · [Installation and recovery](deploy/README.md) · [Build example](examples/ci/main.go) · [IDE example](examples/ide/main.go) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[HTTP v1](api/README.md) · [Install, upgrade and recover](deploy/README.md) · [Build example](examples/ci/main.go) · [IDE example](examples/ide/main.go) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
-Run `./scripts/verify.sh` for offline tests and a migration rehearsal. On a dedicated Docker machine run `./scripts/verify.sh --linux` for live container, reconnect and process-loss checks. Run `node --test internal/web/client.test.mjs` with Node 24 for the console tests. The default build uses the Go standard library and embeds the console and matching source archive. `GET /source.tar.gz` serves that archive without authentication. Keep runtime data outside this tree.
+Run `./scripts/verify.sh` for offline tests and a migration rehearsal. On a dedicated Docker machine use `./scripts/verify.sh --linux` for container, reconnect and process-loss checks. Developers can [build the browser](apps/web/README.md), [rebuild offline](deploy/offline-web.md) and [verify provenance](deploy/provenance.md). The default Go build embeds the generated assets and their matching source. Download that source at `GET /source.tar.gz` without authentication. Keep runtime data outside the source tree.
 
 The [licensing map](LICENSE) covers AGPL-3.0-only or separately negotiated commercial terms for the core and Apache-2.0 for independent clients, the protocol, examples and conformance tests. See [third-party materials](THIRD_PARTY_NOTICES.md).

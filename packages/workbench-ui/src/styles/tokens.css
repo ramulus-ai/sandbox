@@ -1,0 +1,230 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+:root {
+  color-scheme: light dark;
+  --stage: light-dark(#fbfcfa, #171d1a);
+  --surface: light-dark(#fff, #1f2723);
+  --pane: light-dark(#f1f5f1, #131815);
+  --rail: light-dark(#e8eee8, #0f1512);
+  --control: light-dark(#edf2ed, #2b3630);
+  --ink: light-dark(#1d2722, #e8efe9);
+  --muted: light-dark(#57655e, #a8baaf);
+  --accent: light-dark(#24674e, #89d6ae);
+  --bright: light-dark(#e3f4e2, #29493c);
+  --accent-ink: light-dark(#fff, #0e271c);
+  --selected: light-dark(#deece4, #243e31);
+  --blue: light-dark(#2e5f94, #8cbcf4);
+  --warn: light-dark(#914c10, #efb779);
+  --danger: light-dark(#a32e35, #ff9b9c);
+  --field-edge: light-dark(#75867b, #81988a);
+  --hairline: color-mix(in srgb, var(--muted) 21%, transparent);
+  --tint: color-mix(in srgb, var(--ink) 5%, transparent);
+  --shadow: 0 12px 48px #102a1b12, 0 1px 3px #2432280c;
+  --scrim: #121d184d;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --pill: 100vmax;
+  --round: 50%;
+  --icon: 8px;
+  --nav: 12px;
+  --control-radius: 16px;
+  --menu: 18px;
+  --card: 22px;
+  --dialog: 28px;
+  --press: 120ms;
+  --switch: 180ms;
+  --enter: 220ms;
+  --theme: 680ms;
+  --pulse: 1100ms;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --viewport: 100dvh;
+  --hit: 36px;
+  font:
+    15px / 1.5 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    "PingFang SC",
+    "Microsoft YaHei",
+    sans-serif;
+  color: var(--ink);
+  background: var(--pane);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+body,
+h1,
+h2,
+h3,
+p,
+pre,
+dl,
+dd {
+  margin: 0;
+}
+body {
+  overscroll-behavior: none;
+}
+h1,
+h2,
+h3,
+strong {
+  font-weight: 620;
+  line-height: 1.32;
+}
+h1 {
+  font-size: 20px;
+  letter-spacing: -0.035em;
+}
+h2 {
+  font-size: 16px;
+  letter-spacing: -0.02em;
+}
+h3,
+small {
+  font-size: 13px;
+  color: var(--muted);
+}
+small {
+  display: block;
+  line-height: 1.6;
+}
+p {
+  color: var(--muted);
+  text-wrap: pretty;
+}
+:where(strong, p, small, h1, h2, code, bdi, dd, dt) {
+  overflow-wrap: anywhere;
+}
+svg {
+  flex: none;
+  vertical-align: middle;
+}
+code,
+pre,
+textarea,
+.mono {
+  font: 13px / 1.7 var(--mono);
+  direction: ltr;
+  unicode-bidi: isolate;
+  tab-size: 4;
+}
+code {
+  color: var(--muted);
+}
+pre {
+  border-radius: var(--control-radius);
+  padding: 16px;
+  background: var(--control);
+  max-height: 36dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+a {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+::selection {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+[hidden] {
+  display: none;
+}
+:where(input, textarea, button) {
+  accent-color: var(--accent);
+}
+:where(.stack, .inline, .row, header, footer, .center) {
+  display: flex;
+  min-width: 0;
+  gap: 12px;
+}
+.stack,
+.center {
+  flex-direction: column;
+}
+.row,
+header,
+footer,
+.inline,
+.center {
+  align-items: center;
+}
+.row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.inline,
+footer {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+footer {
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+.center {
+  flex: 1;
+  justify-content: center;
+  text-align: center;
+  overflow: auto;
+  align-items: center;
+  padding: 32px 20px;
+  min-height: 0;
+}
+.center > * {
+  flex-shrink: 0;
+}
+.center > :first-child {
+  margin-top: auto;
+}
+.center > :last-child {
+  margin-bottom: auto;
+}
+.center .inline {
+  justify-content: center;
+}
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+.scroll {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline) transparent;
+}
+.ellipsis {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sr-only {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

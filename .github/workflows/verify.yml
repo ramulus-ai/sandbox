@@ -35,12 +35,31 @@ jobs:
           package-manager-cache: false
       - name: Test the console
         run: node --test internal/web/client.test.mjs
+      - name: Check the offline first-use worksheet
+        run: node --test .github/specs/sandbox-workbench/first-use/study.test.mjs
+      - name: Check cross-platform review metadata
+        run: node --test .github/specs/sandbox-workbench/review/verify-platforms.test.mjs
       - name: Check for data races
         run: go test -mod=readonly -count=1 -race ./...
+      - name: Rebuild, sign and verify both Linux node packages offline
+        run: |
+          ./scripts/test-attestation.sh node amd64
+          ./scripts/test-attestation.sh node arm64
       - name: Preload the test image
         run: docker pull alpine:3.22
       - name: Test Docker execution and recovery
         run: ./scripts/verify.sh --linux
+      - name: Test the interactive runtime and isolated workspace mounts
+        run: |
+          SANDBOX_TEST_INTERACTIVE=1 go test -count=1 -run TestLinuxDockerInteractive ./internal/server
+          SANDBOX_TEST_TEMPLATE_MOUNTS_IMAGE=alpine:3.22 go test -count=1 -run TestTemplateMountsDocker ./internal/runner
+          ./scripts/build.sh "$RUNNER_TEMP/standalone"
+          ./scripts/rehearse-state.sh "$RUNNER_TEMP/standalone"
+          ./scripts/rehearse-live-checkpoint.sh "$RUNNER_TEMP/standalone"
+          SANDBOX_LARGE_HISTORY=1 SANDBOX_HISTORY_DAEMON="$RUNNER_TEMP/standalone/sandboxd" \
+            go test -count=1 -timeout=10m -run '^TestLargeHistoryRecovery$' ./internal/server
+          ./scripts/build-node.sh arm64 "$RUNNER_TEMP/hardware" --hardware
+          go test -tags sandbox_hardware ./internal/hardware/... ./cmd/sandbox-node
       - name: Verify the source archive and prebuilt installer
         run: |
           ./scripts/bundle.sh amd64 "$RUNNER_TEMP/linux.tar.gz"
@@ -55,3 +74,89 @@ jobs:
             cmp "bin/$binary" "$RUNNER_TEMP/rebuilt/$binary"
           done
           HOME="$RUNNER_TEMP/portable-home" ./scripts/quickstart.sh --prebuilt
+          # A distinct binary pair exercises identity changes without downloading a release.
+          previous="$RUNNER_TEMP/fixture-previous"
+          mkdir "$previous"
+          CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$previous/" ./cmd/sandbox ./cmd/sandboxd
+          (cd "$previous" && sha256sum sandbox sandboxd >SHA256SUMS)
+          # The operator path must work without a compiler and preserve the extracted pair.
+          mkdir "$RUNNER_TEMP/no-compiler"
+          printf '#!/bin/sh\nexit 91\n' >"$RUNNER_TEMP/no-compiler/go"
+          chmod +x "$RUNNER_TEMP/no-compiler/go"
+          export PATH="$RUNNER_TEMP/no-compiler:$PATH"
+          ./scripts/rehearse.sh ./bin
+          ./scripts/rehearse-state.sh ./bin
+          ./scripts/rehearse-upgrade.sh "$previous" --install
+          (cd bin && sha256sum -c SHA256SUMS)
+
+  workbench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOWORK: 'off'
+      GOPROXY: 'off'
+      GOTOOLCHAIN: local
+      SANDBOX_TEST_DATABASE_URL: postgres://sandbox:sandbox@127.0.0.1:5432/sandbox
+      SANDBOX_TEST_POSTGRES: postgres://sandbox:sandbox@127.0.0.1:5432/sandbox
+    services:
+      postgres:
+        image: postgres:17.10
+        env:
+          POSTGRES_USER: sandbox
+          POSTGRES_PASSWORD: sandbox
+          POSTGRES_DB: sandbox
+        ports:
+          - 127.0.0.1:5432:5432
+        options: --health-cmd "pg_isready -U sandbox" --health-interval 5s --health-timeout 4s --health-retries 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Verify pinned web assets and independent packages
+        run: |
+          npm install --global --ignore-scripts pnpm@10.28.1
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm build
+          pnpm check
+          pnpm lint
+          pnpm assets
+          SANDBOX_SOAK_PROTOCOL=1 SANDBOX_TEAM_PROTOCOL=1 node --test scripts/*.test.mjs
+          node scripts/third-party.mjs --check
+          test -z "$(git status --porcelain -- internal/web/ui)"
+          node examples/typescript/check-consumer.mjs
+          ./scripts/build.sh "$RUNNER_TEMP/standalone"
+          SANDBOX_TEST_PNPM="$(command -v pnpm)" go test -count=1 ./internal/runner
+          SANDBOXD_TEST_BIN="$RUNNER_TEMP/standalone/sandboxd" pnpm test
+      - name: Verify Linux Docker execution and node recovery
+        run: |
+          docker pull alpine:3.22
+          SANDBOXD_TEST_BIN="$RUNNER_TEMP/standalone/sandboxd" node conformance/typescript.mjs current online
+          ./scripts/build-node.sh amd64 "$RUNNER_TEMP/dedicated"
+          export SANDBOX_TEST_NODE=1 SANDBOX_NODE_BIN="$RUNNER_TEMP/dedicated/sandbox-node"
+          export SANDBOX_TEST_IMAGE="$(docker image inspect --format '{{.Id}}' alpine:3.22)" SANDBOX_TEST_ARCH=amd64
+          go test -count=1 -timeout=3m ./internal/node
+          node apps/control-plane/test/node-linux.ts
+          SANDBOX_TEAM_LINUX=1 node --test scripts/soak-team-linux.test.mjs
+          SANDBOX_TEST_REENTRY=1 node apps/control-plane/test/node-linux.ts
+          ./scripts/build-node.sh amd64 "$RUNNER_TEMP/storage" --storage
+          export SANDBOX_TEST_STORAGE=1 SANDBOX_NODE_BIN="$RUNNER_TEMP/storage/sandbox-node" SANDBOX_STORE_BIN="$RUNNER_TEMP/storage/sandbox-store"
+          go test -tags sandbox_storage -count=1 -timeout=3m ./internal/node
+          node apps/control-plane/test/node-linux.ts
+          SANDBOX_TEST_REENTRY=1 node apps/control-plane/test/node-linux.ts
+      - name: Rebuild with isolated offline dependencies
+        run: |
+          ./scripts/offline-web.sh pack "$RUNNER_TEMP/web.tar.gz"
+          digest=$(sha256sum "$RUNNER_TEMP/web.tar.gz" | cut -d' ' -f1)
+          ./scripts/offline-web.sh repack "$RUNNER_TEMP/web.tar.gz" "$digest" "$RUNNER_TEMP/rebuilt-web.tar.gz"
+          "$RUNNER_TEMP/standalone/sandboxd" -source > "$RUNNER_TEMP/corresponding.tar.gz"
+          ./scripts/offline-web.sh control "$RUNNER_TEMP/rebuilt-web.tar.gz" "$RUNNER_TEMP/team" "$RUNNER_TEMP/corresponding.tar.gz"
+          ./scripts/test-attestation.sh team linux/amd64 "$RUNNER_TEMP/team" "$RUNNER_TEMP/rebuilt-web.tar.gz"
+          SANDBOX_DATABASE_URL="$SANDBOX_TEST_DATABASE_URL" "$RUNNER_TEMP/team/control" migrate

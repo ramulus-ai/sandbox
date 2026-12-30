@@ -352,3 +352,19 @@ func TestHelpAndInvalidArguments(t *testing.T) {
 		t.Run(fmt.Sprint(i), func(t *testing.T) { cli(t, 2, "", args...) })
 	}
 }
+
+func TestUsageCheckpointStatus(t *testing.T) {
+	service(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/usage" {
+			t.Error("unexpected request")
+			w.WriteHeader(404)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"admissionPaused":true,"operator":{"checkpointPhase":"draining","lastCheckpointPoint":"2026-01-02T03:04:05Z","lastCheckpointFailed":true}}`)
+	})
+	out, _ := cli(t, 0, "", "usage")
+	contains(t, out, "admission paused true", "Service checkpoint  draining", "Last verified service point  2026-01-02T03:04:05Z", "Last service checkpoint failed")
+	machine, _ := cli(t, 0, "", "--json", "usage")
+	contains(t, machine, `"checkpointPhase":"draining"`, `"lastCheckpointFailed":true`)
+}

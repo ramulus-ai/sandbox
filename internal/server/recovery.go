@@ -40,16 +40,24 @@ func (s *Server) recoverState() error {
 			if v == nil {
 				continue
 			}
-			info, err := os.Lstat(s.store.Path(v.ID))
+			path := s.store.Path(v.ID)
+			if path == "" {
+				v.State = "recovery"
+				continue
+			}
+			info, err := os.Lstat(path)
 			switch {
 			case errors.Is(err, os.ErrNotExist):
-				delete(s.db.Volumes, v.ID)
+				s.forgetVolume(v.ID)
 			case err == nil && info.IsDir():
 				v.State = "stopped"
 			default:
 				v.State = "recovery"
 			}
 		case "snapshot.delete":
+			if !s.backupOnline() {
+				continue
+			}
 			if _, e := os.Lstat(filepath.Join(s.store.BackupRoot, op.ResourceID)); errors.Is(e, os.ErrNotExist) {
 				delete(s.db.Snapshots, op.ResourceID)
 			}
@@ -74,6 +82,13 @@ func (s *Server) recoverState() error {
 		if v.State == "ready" {
 			v.State = "stopped"
 		}
+		if s.guard != nil && (v.State != "recovery" || v.StorageError && !v.DeletePending) {
+			if !s.checkWorkspace(v.ID) {
+				v.State, v.StorageError = "recovery", true
+			} else if v.StorageError {
+				v.State, v.StorageError = "stopped", false
+			}
+		}
 		v.LastBackupAt = nil
 	}
 	for _, snap := range s.db.Snapshots {
@@ -81,7 +96,7 @@ func (s *Server) recoverState() error {
 		if v == nil {
 			continue
 		}
-		if fi, e := os.Lstat(filepath.Join(s.store.BackupRoot, snap.ID)); e != nil || !fi.Mode().IsRegular() {
+		if fi, e := os.Lstat(filepath.Join(s.store.BackupRoot, snap.ID)); !s.backupOnline() || snap.Invalid || e != nil || !fi.Mode().IsRegular() {
 			v.BackupError = "backup_missing"
 			v.changed()
 			continue
@@ -110,9 +125,13 @@ func (s *Server) maintain() {
 func (s *Server) sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.fault != nil || s.ctx.Err() != nil {
+	if s.fault != nil || s.ctx.Err() != nil || s.checkpoint.done != nil || s.sweeping {
 		return
 	}
+	// A sweep releases mu during cleanup, NFS probes, scrub and rotation.
+	// A checkpoint must wait for the entire in-flight operation to settle.
+	s.sweeping = true
+	defer func() { s.sweeping = false }()
 	var pending []Job
 	for _, j := range s.db.Jobs {
 		if j.State == "recovery" {
@@ -132,14 +151,54 @@ func (s *Server) sweep() {
 			}
 		}
 	}
-	if s.cfg.BackupDir == "" {
+	if s.cfg.BackupDir == "" || s.checkpoint.done != nil {
 		return
+	}
+	if s.guard != nil {
+		// Never block local reads, revocation or job settlement on NFS.
+		s.mu.Unlock()
+		s.probeDestination()
+		s.mu.Lock()
+		if s.fault != nil || s.ctx.Err() != nil || !s.guard.localCapacity(s.transferBytes) {
+			return
+		}
+		if !s.backupWritable() {
+			// Record a condition once per outage. Creating one failed
+			// receipt per volume on every tick can itself exhaust storage.
+			code := "backup_offline"
+			if s.backupOnline() {
+				code = "backup_capacity"
+			}
+			changed := false
+			for _, v := range s.db.Volumes {
+				if v.BackupError == code || !s.available(v) {
+					continue
+				}
+				v.BackupError = code
+				v.changed()
+				changed = true
+			}
+			if changed {
+				s.save()
+			}
+			return
+		}
+		if s.backupWriting || s.checkpoint.done != nil {
+			return
+		}
+		s.scrub()
+		if s.fault != nil || s.ctx.Err() != nil {
+			return
+		}
 	}
 	var targets []string
 	for key := range s.db.Volumes {
 		targets = append(targets, key)
 	}
 	for _, key := range targets {
+		if s.checkpoint.done != nil {
+			return
+		}
 		v := s.db.Volumes[key]
 		if v == nil || !s.available(v) {
 			continue
@@ -152,7 +211,7 @@ func (s *Server) sweep() {
 			}
 			continue
 		}
-		if v.LastBackupAt != nil && time.Since(*v.LastBackupAt) < s.cfg.BackupInterval {
+		if v.LastBackupAt != nil && v.BackupError == "" && time.Since(*v.LastBackupAt) < s.cfg.BackupInterval {
 			continue
 		}
 		if s.ctx.Err() != nil || s.archive() != nil {
@@ -180,12 +239,12 @@ func (s *Server) sweep() {
 func (s *Server) rotate(key string) {
 	var copies []*Snapshot
 	for _, snap := range s.db.Snapshots {
-		if snap.Automatic && snap.VolumeID == key {
+		if snap.Automatic && !snap.Invalid && snap.VolumeID == key {
 			copies = append(copies, snap)
 		}
 	}
 	slices.SortFunc(copies, func(a, b *Snapshot) int { return b.CreatedAt.Compare(a.CreatedAt) })
-	for _, snap := range copies[min(len(copies), s.cfg.Retain):] {
+	for _, snap := range s.expired(copies, now()) {
 		if s.leases[snap.ID] || s.db.Snapshots[snap.ID] == nil {
 			continue
 		}
@@ -201,4 +260,67 @@ func (s *Server) rotate(key string) {
 			return
 		}
 	}
+}
+
+// Check at most one retained object per sweep, oldest verification first.
+// A failed check fences new writers until a new, verified point exists.
+// Keep the suspect copy for investigation and never count it for rotation.
+func (s *Server) scrub() {
+	var target *Snapshot
+	for _, snap := range s.db.Snapshots {
+		if snap.Invalid || s.leases[snap.ID] || snap.VerifiedAt != nil && time.Since(*snap.VerifiedAt) < 5*time.Minute {
+			continue
+		}
+		if target == nil || target.VerifiedAt != nil && (snap.VerifiedAt == nil || snap.VerifiedAt.Before(*target.VerifiedAt)) {
+			target = snap
+		}
+	}
+	if target == nil {
+		return
+	}
+	s.leases[target.ID] = true
+	s.mu.Unlock()
+	digest, err := s.store.VerifySnapshot(s.ctx, target.ID)
+	s.mu.Lock()
+	delete(s.leases, target.ID)
+	if s.ctx.Err() != nil {
+		return
+	}
+	if errors.Is(err, errTarget) {
+		s.guard.target.Store(&destination{checked: now()})
+		return
+	}
+	if err != nil || target.Digest != "" && digest != target.Digest {
+		target.Invalid = true
+		if v := s.db.Volumes[target.VolumeID]; v != nil {
+			v.BackupError = "backup_unverified"
+			v.changed()
+			if v.LastBackupAt != nil && v.LastBackupAt.Equal(target.CreatedAt) {
+				v.LastBackupAt = nil
+			}
+		}
+	} else {
+		t := now()
+		target.Digest, target.VerifiedAt = digest, &t
+	}
+	s.save()
+}
+
+// Input is newest first and contains only verified automatic copies.
+func (s *Server) expired(copies []*Snapshot, at time.Time) []*Snapshot {
+	hours, days := map[int64]bool{}, map[int64]bool{}
+	var remove []*Snapshot
+	for i, snap := range copies {
+		keep := i < s.cfg.Retain
+		if s.guard != nil {
+			age := at.Sub(snap.CreatedAt)
+			hour, day := snap.CreatedAt.Unix()/3600, snap.CreatedAt.Unix()/86400
+			keep = keep || age <= protectionWindow || age <= 24*time.Hour && !hours[hour] || age <= 7*24*time.Hour && !days[day]
+			hours[hour], days[day] = true, true
+		}
+		if !keep {
+			remove = append(remove, snap)
+		}
+	}
+	return remove
 }

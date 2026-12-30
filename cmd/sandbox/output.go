@@ -39,6 +39,17 @@ func (a *app) print(r reply) error {
 		fmt.Fprintf(a.out, "Allocation  %d wall ms  ·  %d vCPU ms\n", v.Jobs.WallMS, v.Jobs.AllocatedCPUms)
 		fmt.Fprintf(a.out, "Storage  %d volumes  ·  %d changed  ·  %d snapshots\n", v.Volumes, v.ChangedVolumes, v.Snapshots)
 		fmt.Fprintf(a.out, "Backup  configured %t  ·  online %t  ·  %d warnings  ·  %d errors  ·  admission paused %t\n", v.BackupConfigured, v.BackupOnline, v.BackupWarnings, v.BackupErrors, v.AdmissionPaused)
+		if op := v.Operator; op != nil {
+			if op.CheckpointPhase != "" {
+				fmt.Fprintf(a.out, "Service checkpoint  %s\n", op.CheckpointPhase)
+			}
+			if op.LastCheckpointPoint != nil {
+				fmt.Fprintf(a.out, "Last verified service point  %s\n", op.LastCheckpointPoint.UTC().Format(time.RFC3339))
+			}
+			if op.LastCheckpointFailed {
+				fmt.Fprintln(a.out, "Last service checkpoint failed. Check the daemon log.")
+			}
+		}
 	case sdk.Info:
 		if a.action == "login" {
 			fmt.Fprintln(a.out, "Logged in to", a.client)

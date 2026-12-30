@@ -34,12 +34,18 @@ type instance struct {
 
 func launch(t *testing.T, data, backup, key string) instance {
 	t.Helper()
+	return launchWith(t, data, backup, key, os.Stderr)
+}
+
+func launchWith(t *testing.T, data, backup, key string, log *os.File, flags ...string) instance {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require(t, err)
 	addr := listener.Addr().String()
 	require(t, listener.Close())
 	cmd := exec.Command(os.Getenv("SANDBOXD_TEST_BIN"), "-listen", addr, "-data", data, "-backup-dir", backup, "-key-file", key)
-	cmd.Stderr = os.Stderr
+	cmd.Args = append(cmd.Args, flags...)
+	cmd.Stderr = log
 	require(t, cmd.Start())
 	t.Cleanup(func() {
 		if cmd.ProcessState == nil {

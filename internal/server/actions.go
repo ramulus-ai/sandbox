@@ -45,7 +45,13 @@ func (s *Server) apply(q request) reply {
 	if action == "job.input" {
 		return s.sendInput(q)
 	}
-	if action == "job.start" {
+	if action == "job.pty" {
+		return s.issuePTY(q)
+	}
+	if action == "job.preview" || action == "job.preview.revoke" {
+		return s.managePreview(q)
+	}
+	if action == "job.start" || action == "template.run" {
 		return s.start(q)
 	}
 	if action == "job.cancel" {
@@ -56,8 +62,8 @@ func (s *Server) apply(q request) reply {
 		if j == nil || !q.allows(j.VolumeID) {
 			return missing
 		}
-		if cancel := s.jobs[j.ID]; cancel != nil {
-			cancel()
+		if job := s.jobs[j.ID]; job != nil {
+			job.cancel()
 		}
 		return success(j)
 	}
@@ -85,7 +91,12 @@ func (s *Server) apply(q request) reply {
 	if !s.available(v) {
 		return busy
 	}
-	if action != "file.put" && action != "volume.delete" && !decode(q.body, &struct{}{}) {
+	if strings.HasPrefix(action, "file.") || action == "volume.wake" {
+		if out := s.admitWrite(v, 0); out.status != 0 {
+			return out
+		}
+	}
+	if action != "file.put" && action != "file.revise" && action != "volume.delete" && !decode(q.body, &struct{}{}) {
 		return invalid
 	}
 	switch action {
@@ -110,6 +121,8 @@ func (s *Server) apply(q request) reply {
 		}
 		s.forgetVolume(v.ID)
 		return deleted(v.ID)
+	case "file.revise":
+		return s.revise(q, v)
 	case "file.put":
 		v.changed()
 		if err := s.effect([]string{v.ID}, func() error { return s.store.Put(v.ID, q.query, q.upload) }); err != nil {
@@ -124,6 +137,7 @@ func (s *Server) apply(q request) reply {
 
 func (s *Server) forgetVolume(key string) {
 	delete(s.db.Volumes, key)
+	s.release(key)
 	for _, d := range s.db.Credentials {
 		if d.VolumeID == key {
 			d.Revoked = true
@@ -151,11 +165,17 @@ func (s *Server) create(q request) reply {
 	key := id("vol")
 	v := &Volume{ID: key, Name: data.Name, CreatedAt: now(), State: "recovery"}
 	ids := []string{key}
+	var expected string
 	if q.op.Action == "snapshot.restore" {
 		if !s.backupOnline() {
 			return backupOffline
 		}
-		if s.db.Snapshots[q.target] == nil && !q.admin() {
+		if known := s.db.Snapshots[q.target]; known != nil {
+			if known.Invalid {
+				return fail(422, "backup_unverified", "Choose a verified recovery point")
+			}
+			expected = known.Digest
+		} else if !q.admin() {
 			return missing
 		}
 		if s.leases[q.target] {
@@ -163,22 +183,35 @@ func (s *Server) create(q request) reply {
 		}
 		ids = append(ids, q.target)
 	}
+	if s.guard != nil {
+		if q.op.Action == "volume.create" && !s.backupWritable() {
+			return backupOffline
+		}
+		if err := s.guard.allocate(key); err != nil {
+			return quotaMissing
+		}
+	}
 	v.changed()
 	s.db.Volumes[key] = v
 	q.op.ResourceID = key
+	began := time.Now()
 	err := s.effect(ids, func() error {
 		switch q.op.Action {
 		case "volume.import":
 			return s.store.Import(s.ctx, key, q.upload)
 		case "snapshot.restore":
-			return s.store.Restore(s.ctx, q.target, key)
+			return s.store.RestoreVerified(s.ctx, q.target, key, expected)
 		default:
 			return s.store.Create(key)
 		}
 	})
+	if q.op.Action == "snapshot.restore" || q.op.Action == "volume.import" {
+		s.metrics.restore.add(time.Since(began), err != nil)
+	}
 	if err != nil {
-		if _, e := os.Lstat(s.store.Path(key)); errors.Is(e, os.ErrNotExist) {
-			delete(s.db.Volumes, key)
+		path := s.store.Path(key)
+		if _, e := os.Lstat(path); path != "" && errors.Is(e, os.ErrNotExist) {
+			s.forgetVolume(key)
 		}
 		return fileError(err)
 	}
@@ -199,6 +232,7 @@ func (s *Server) credential(q request) reply {
 			return missing
 		}
 		d.Revoked = true
+		s.revokeAccess(d.ID)
 		return success(d.Credential)
 	}
 	var data struct {
@@ -238,17 +272,50 @@ func (s *Server) credential(q request) reply {
 	}{c, token})
 }
 
-func (s *Server) snapshot(op *receipt, v *Volume, auto bool) reply {
+func (s *Server) snapshot(op *receipt, v *Volume, auto bool) (out reply) {
+	began := time.Now()
+	defer func() { s.metrics.backup.add(time.Since(began), out.status != 201) }()
 	if !s.backupOnline() {
 		v.BackupError = "backup_offline"
 		return backupOffline
 	}
-	snap := Snapshot{ID: id("snap"), VolumeID: v.ID, CreatedAt: now(), Automatic: auto}
+	if s.guard != nil {
+		if s.backupWriting {
+			return fail(429, "backup_busy", "Wait for the current backup to finish")
+		}
+		if !s.backupWritable() {
+			v.BackupError = "backup_capacity"
+			return storagePressure
+		}
+		s.backupWriting = true
+		defer func() { s.backupWriting = false }()
+	}
+	snap := Snapshot{ID: id("snap"), VolumeID: v.ID, CreatedAt: now(), Automatic: auto, Generation: v.Generation, StateRevision: s.db.Revision + 1}
 	op.ResourceID = snap.ID
-	if err := s.effect([]string{v.ID, snap.ID}, func() error { return s.store.Snapshot(s.ctx, v.ID, snap.ID) }); err != nil {
+	if err := s.effect([]string{v.ID, snap.ID}, func() error {
+		if s.guard != nil {
+			d, err := s.guard.targetDisk()
+			if err != nil || !d.fits(s.guard.archiveSize()) {
+				return errTarget
+			}
+		}
+		if err := s.store.Snapshot(s.ctx, v.ID, snap.ID); err != nil {
+			return err
+		}
+		if s.guard != nil {
+			digest, err := s.store.VerifySnapshot(s.ctx, snap.ID)
+			if err != nil {
+				return err
+			}
+			snap.Digest = digest
+		}
+		return nil
+	}); err != nil {
 		v.BackupError = "snapshot_failed"
 		return fileError(err)
 	}
+	verified := now()
+	snap.VerifiedAt = &verified
 	s.db.Snapshots[snap.ID] = &snap
 	v.LastBackupAt = &snap.CreatedAt
 	v.DirtySince = nil
@@ -277,7 +344,7 @@ func (s *Server) removeSnapshot(key string) reply {
 		}
 		v.LastBackupAt = nil
 		for _, other := range s.db.Snapshots {
-			if other.VolumeID == v.ID && (v.LastBackupAt == nil || other.CreatedAt.After(*v.LastBackupAt)) {
+			if !other.Invalid && other.VolumeID == v.ID && (v.LastBackupAt == nil || other.CreatedAt.After(*v.LastBackupAt)) {
 				v.LastBackupAt = &other.CreatedAt
 			}
 		}

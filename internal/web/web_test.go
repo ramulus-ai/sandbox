@@ -19,7 +19,7 @@ func request(method, target string) *httptest.ResponseRecorder {
 }
 
 func TestConsole(t *testing.T) {
-	page := request("GET", "/")
+	page := request("GET", "/classic")
 	if page.Code != 200 || !strings.HasPrefix(page.Header().Get("Content-Type"), "text/html") {
 		t.Fatalf("unexpected index response: %d %v", page.Code, page.Header())
 	}
@@ -33,7 +33,7 @@ func TestConsole(t *testing.T) {
 		t.Error("inline or third-party content in index")
 	}
 	for _, method := range []string{"GET", "HEAD"} {
-		for _, url := range []string{"/", "/index.html", "/static/console.js", "/static/console.css"} {
+		for _, url := range []string{"/", "/classic", "/index.html", "/static/console.js", "/static/console.css"} {
 			res := request(method, url)
 			if res.Code != 200 || (method == "HEAD" && res.Body.Len() > 0) {
 				t.Errorf("%s %s: status %d, %d bytes", method, url, res.Code, res.Body.Len())
@@ -105,6 +105,35 @@ func TestOnlyServeAssets(t *testing.T) {
 	for _, method := range []string{"PUT", "POST", "DELETE"} {
 		if res := request(method, "/"); res.Code != http.StatusMethodNotAllowed || res.Header().Get("Allow") != "GET, HEAD" {
 			t.Errorf("unexpected %s response: %d", method, res.Code)
+		}
+	}
+}
+
+func TestWorkbench(t *testing.T) {
+	page := request("GET", "/")
+	if page.Code != 200 || !strings.Contains(page.Body.String(), `href="/classic"`) || !strings.Contains(page.Body.String(), `href="/source.tar.gz"`) {
+		t.Fatal("missing workbench entry points")
+	}
+	nonce := regexp.MustCompile(`nonce="([A-Za-z0-9+/=]+)"`).FindStringSubmatch(page.Body.String())
+	if len(nonce) != 2 || strings.Contains(request("GET", "/").Body.String(), nonce[1]) || !strings.Contains(page.Header().Get("Content-Security-Policy"), "'nonce-"+nonce[1]+"'") {
+		t.Fatal("per-page nonce missing or reused")
+	}
+	files, err := fs.Glob(assets, "ui/assets/*")
+	if len(files) == 0 || err != nil {
+		t.Fatal("missing production assets")
+	}
+	for _, name := range append(files, "ui/boot.js") {
+		res := request("GET", "/static/"+name)
+		if res.Code != 200 || res.Body.Len() == 0 || strings.Contains(res.Header().Get("Content-Security-Policy"), "unsafe-") {
+			t.Errorf("invalid asset %s", name)
+		}
+		if strings.HasSuffix(name, ".js") && !strings.Contains(res.Header().Get("Content-Type"), "javascript") {
+			t.Errorf("wrong MIME %s", name)
+		}
+	}
+	for _, path := range []string{"/static/ui/.vite/manifest.json", "/static/ui/index.html", "/static/ui/assets/../index.html", "/ui/index.html", "/static/ui/boot.js.map"} {
+		if request("GET", path).Code != 404 {
+			t.Error("exposed " + path)
 		}
 	}
 }

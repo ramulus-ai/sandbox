@@ -1,0 +1,15 @@
+{
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.mjs", "conformance/*.mjs"],
+      "project": ["scripts/*.mjs", "conformance/*.mjs"]
+    },
+    "apps/control-plane": {
+      "entry": ["test/**/*.test.ts", "test/{rehearse-*,node-linux}.ts", "src/operator.ts"],
+      "ignoreBinaries": ["openssl"]
+    },
+    "packages/control": {
+      "ignoreBinaries": ["openssl"]
+    }
+  }
+}

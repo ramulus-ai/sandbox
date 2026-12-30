@@ -55,6 +55,23 @@ func server(t *testing.T, h http.HandlerFunc) *sdk.Client {
 
 func reply(w http.ResponseWriter, body string) { io.WriteString(w, body) }
 
+func TestSnapshotReadback(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, `{"items":[{"id":"old"},{"id":"latest","verifiedAt":"2026-12-29T02:04:09Z","generation":13,"stateRevision":27,"sha256":"example","invalid":true}]}`)
+	})
+	items, err := c.ListSnapshots(t.Context())
+	if err != nil || len(items) != 2 {
+		t.Fatalf("snapshot list: %v", err)
+	}
+	if items[0] != (sdk.Snapshot{ID: "old"}) {
+		t.Fatal("fabricated evidence on older response")
+	}
+	s := items[1]
+	if s.VerifiedAt == nil || s.VerifiedAt.Second() != 9 || s.Generation != 13 || s.StateRevision != 27 || s.Digest != "example" || !s.Invalid {
+		t.Fatal("lost readback fields")
+	}
+}
+
 func TestReads(t *testing.T) {
 	ctx := t.Context()
 	c := server(t, func(w http.ResponseWriter, r *http.Request) {

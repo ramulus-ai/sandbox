@@ -129,6 +129,10 @@ func (c *client) check(ctx context.Context) error {
 }
 
 func (c *client) checkImage(ctx context.Context, image string) (string, error) {
+	return c.checkLocalImage(ctx, image, nil)
+}
+
+func (c *client) checkLocalImage(ctx context.Context, image string, t *Template) (string, error) {
 	if err := c.check(ctx); err != nil {
 		return "", err
 	}
@@ -137,8 +141,11 @@ func (c *client) checkImage(ctx context.Context, image string) (string, error) {
 		return "", fmt.Errorf("inspect local image (preload it before running jobs): %w", err)
 	}
 	var metadata struct {
-		ID, OS string
-		Config *struct{ Volumes map[string]json.RawMessage }
+		ID, OS, Architecture string
+		Config               *struct {
+			Volumes map[string]json.RawMessage
+			Labels  map[string]string
+		}
 	}
 	if json.Unmarshal([]byte(out), &metadata) != nil || metadata.OS != "linux" ||
 		metadata.Config == nil || !imageID.MatchString(metadata.ID) {
@@ -146,6 +153,9 @@ func (c *client) checkImage(ctx context.Context, image string) (string, error) {
 	}
 	if len(metadata.Config.Volumes) != 0 {
 		return "", errors.New("image-declared volumes are not allowed")
+	}
+	if t != nil && !t.matchesImage(metadata.ID, metadata.Architecture, metadata.Config.Labels) {
+		return "", errors.New("preloaded image does not match the approved dependency environment")
 	}
 	return metadata.ID, nil
 }

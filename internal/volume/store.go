@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 type Store struct {
@@ -27,6 +28,11 @@ type Store struct {
 	BackupRoot string // Separate, non-overlapping directory. Only needed for snapshots.
 	Key        []byte // 32 secret bytes. Only needed for encrypted operations.
 	MaxBytes   int64  // Logical bytes per volume. Zero selects 1 GiB.
+
+	// Optional production controls. A resolved workspace root must already
+	// exist. Never recreate a missing mount or fall back to the default root.
+	WorkspaceRoot func(id string) (string, error)
+	CheckBackup   func(*os.Root) error
 }
 
 type Entry struct {
@@ -51,20 +57,52 @@ func (s Store) limit() int64 {
 	return s.MaxBytes
 }
 
+func (s Store) base(id string) (string, error) {
+	if s.WorkspaceRoot != nil {
+		return s.WorkspaceRoot(id)
+	}
+	return s.Root, nil
+}
+
+func (s Store) openBase(id string, create bool) (*os.Root, error) {
+	dir, err := s.base(id)
+	if err != nil {
+		return nil, err
+	}
+	base, err := storageRoot(dir, create && s.WorkspaceRoot == nil)
+	if err != nil || s.WorkspaceRoot == nil {
+		return base, err
+	}
+	// Validate the descriptor used by publish after opening it. A lost
+	// mount between the first lookup and OpenRoot must not redirect writes.
+	opened, err := base.Stat(".")
+	current, e := os.Lstat(dir)
+	verified, check := s.WorkspaceRoot(id)
+	if err != nil || e != nil || check != nil || verified != dir || !os.SameFile(opened, current) {
+		base.Close()
+		return nil, ErrUnsafe
+	}
+	return base, nil
+}
+
 // Path returns the task mount path, or an empty string for invalid input.
 // The caller must check that the volume has been successfully created.
 func (s Store) Path(id string) string {
 	if s.Root == "" || !volumeID.MatchString(id) {
 		return ""
 	}
-	return filepath.Join(s.Root, id, dataDir)
+	dir, err := s.base(id)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, id, dataDir)
 }
 
 func (s Store) volume(id string) (*os.Root, error) {
 	if !volumeID.MatchString(id) {
 		return nil, ErrUnsafe
 	}
-	base, err := storageRoot(s.Root, false)
+	base, err := s.openBase(id, false)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +130,7 @@ func (s Store) create(ctx context.Context, id string, load func(*os.Root) error)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	base, err := storageRoot(s.Root, true)
+	base, err := s.openBase(id, true)
 	if err != nil {
 		return err
 	}
@@ -135,7 +173,7 @@ func (s Store) remove(id string, resume bool) error {
 	if !volumeID.MatchString(id) {
 		return ErrUnsafe
 	}
-	base, err := storageRoot(s.Root, false)
+	base, err := s.openBase(id, false)
 	if err != nil {
 		return err
 	}
@@ -188,6 +226,17 @@ func publish(ctx context.Context, root *os.Root, dest string, replace bool, buil
 			return err
 		}
 	}
+	return stage(ctx, root, dest, build, func(src string) error {
+		if !replace {
+			if err := absent(root, dest); err != nil {
+				return err
+			}
+		}
+		return root.Rename(src, dest)
+	})
+}
+
+func stage(ctx context.Context, root *os.Root, dest string, build func(*os.Root) error, install func(string) error) (err error) {
 	name := ".stage-" + rand.Text()
 	if err := mkdir(root, name); err != nil {
 		return err
@@ -204,15 +253,10 @@ func publish(ctx context.Context, root *os.Root, dest string, replace bool, buil
 	if err := syncDir(tmp, "."); err != nil {
 		return err
 	}
-	if !replace {
-		if err := absent(root, dest); err != nil {
-			return err
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := root.Rename(name+"/"+staged, dest); err != nil {
+	if err := install(name + "/" + staged); err != nil {
 		return err
 	}
 	return syncDir(root, path.Dir(dest))
@@ -221,11 +265,25 @@ func publish(ctx context.Context, root *os.Root, dest string, replace bool, buil
 // Put atomically replaces one regular file. New files are private and an
 // existing file retains its ordinary permission bits, including execute.
 func (s Store) Put(id, name string, r io.Reader) error {
+	return s.put(context.Background(), id, name, r, nil)
+}
+
+func (s Store) put(ctx context.Context, id, name string, r io.Reader, rev *revisionWrite) error {
 	vol, err := s.volume(id)
 	if err != nil {
 		return err
 	}
 	defer vol.Close()
+	// Also serialize direct Store callers, including legacy uploads. Lock
+	// the private directory, never a task-writable or replaceable file.
+	lock, err := vol.Open(".")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
 	data, err := subRoot(vol, dataDir)
 	if err != nil {
 		return err
@@ -235,6 +293,9 @@ func (s Store) Put(id, name string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
+	if rev != nil && (rev.Match == "*") != (old == nil) {
+		return ErrPrecondition
+	}
 	available, err := allowance(data, name, first, old, s.limit())
 	if err != nil {
 		return err
@@ -243,7 +304,8 @@ func (s Store) Put(id, name string, r io.Reader) error {
 	if old != nil {
 		mode = old.Mode().Perm()
 	}
-	return publish(context.Background(), vol, dataDir+"/"+first, old != nil, func(tmp *os.Root) error {
+	dest := dataDir + "/" + first
+	return stage(ctx, vol, dest, func(tmp *os.Root) error {
 		target := staged + strings.TrimPrefix(name, first)
 		for i := range target {
 			if target[i] == '/' {
@@ -253,7 +315,7 @@ func (s Store) Put(id, name string, r io.Reader) error {
 			}
 		}
 		err := writeFile(tmp, target, mode, func(f *os.File) error {
-			src := input{context.Background(), r}
+			src := input{ctx, r}
 			if n, err := io.Copy(f, io.LimitReader(src, available)); err != nil || n < available {
 				return err
 			}
@@ -267,13 +329,36 @@ func (s Store) Put(id, name string, r io.Reader) error {
 				return err
 			}
 		}
-		// A long-running request must not publish through a changed path.
-		now, current, err := lookup(data, name)
-		if err != nil || now != first || (current != nil) != (old != nil) ||
-			(old != nil && !os.SameFile(old, current)) {
-			return ErrUnsafe
+		if rev != nil {
+			return rev.verify(ctx, tmp, target, id, name)
 		}
 		return nil
+	}, func(src string) error {
+		// A long-running request must not publish through a changed path.
+		now, current, err := lookup(data, name)
+		if err != nil {
+			return err
+		}
+		if now != first || (current != nil) != (old != nil) ||
+			(old != nil && !os.SameFile(old, current)) {
+			if rev != nil {
+				return ErrPrecondition
+			}
+			return ErrUnsafe
+		}
+		if rev != nil {
+			if old == nil {
+				return renameExclusive(vol, src, dest)
+			}
+			tag, err := s.ReadRevision(ctx, id, name, rev.Epoch, io.Discard)
+			if err != nil {
+				return err
+			}
+			if rev.Match != tag {
+				return ErrPrecondition
+			}
+		}
+		return vol.Rename(src, dest)
 	})
 }
 

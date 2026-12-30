@@ -142,18 +142,22 @@ func readRecord(r io.Reader, buf []byte) error {
 // Export streams an encrypted archive to an operator-selected destination.
 // Discard the output on any error, including a short write.
 func (s Store) Export(ctx context.Context, id string, w io.Writer) error {
-	return s.pack(ctx, id, "export", w)
+	return s.pack(ctx, id, "export", w, nil)
 }
 
-func (s Store) pack(ctx context.Context, id, scope string, w io.Writer) error {
+func (s Store) pack(ctx context.Context, id, scope string, w io.Writer, view *PinnedWorkspace) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	root, err := s.data(id)
-	if err != nil {
-		return err
+	var root *os.Root
+	if view == nil {
+		var err error
+		root, err = s.data(id)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
 	}
-	defer root.Close()
 	var prefix [len(magic) + saltSize]byte
 	copy(prefix[:], magic)
 	salt := prefix[len(magic):]
@@ -165,7 +169,7 @@ func (s Store) pack(ctx context.Context, id, scope string, w io.Writer) error {
 	if err := writeAll(w, prefix[:]); err != nil {
 		return err
 	}
-	_, err = scan(ctx, root, s.limit(), func(name string, info fs.FileInfo) error {
+	emit := func(name string, info fs.FileInfo, f *os.File) error {
 		h := header{
 			Kind: 'f', Mode: uint16(info.Mode().Perm()), Size: info.Size(),
 			Seconds: info.ModTime().Unix(), Nanos: uint32(info.ModTime().Nanosecond()),
@@ -181,11 +185,13 @@ func (s Store) pack(ctx context.Context, id, scope string, w io.Writer) error {
 		if err := c.seal(w, n, true); err != nil || info.IsDir() {
 			return err
 		}
-		f, err := openFile(root, name, info)
-		if err != nil {
-			return err
+		if view == nil {
+			f, err = openFile(root, name, info)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
 		}
-		defer f.Close()
 		for left := h.Size; left > 0; {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -203,12 +209,25 @@ func (s Store) pack(ctx context.Context, id, scope string, w io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if !regular(after) || after.Size() != h.Size || !after.ModTime().Equal(info.ModTime()) {
+		if !os.SameFile(info, after) || after.Mode() != info.Mode() ||
+			(!regular(after) && !(view != nil && unlinkedRegular(after))) ||
+			after.Size() != h.Size || !after.ModTime().Equal(info.ModTime()) {
 			return errors.New("file changed during volume export")
 		}
 		return nil
-	})
-	if err != nil {
+	}
+	if view != nil {
+		for _, entry := range view.entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := emit(entry.name, entry.info, entry.file); err != nil {
+				return err
+			}
+		}
+	} else if _, err := scan(ctx, root, s.limit(), func(name string, info fs.FileInfo) error {
+		return emit(name, info, nil)
+	}); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {

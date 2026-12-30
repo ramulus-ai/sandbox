@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+.node-drain-runs {
+  flex: none;
+  max-height: min(32dvh, 16rem);
+  overflow: auto;
+  margin: 0;
+  padding: 12px 12px 12px 2.5em;
+  border-radius: var(--control-radius);
+  background: var(--control);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.node-drain-runs:is(:has(li:nth-child(10)), :not([start="1"])) {
+  padding-inline-start: 4.5em;
+}

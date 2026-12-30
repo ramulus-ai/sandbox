@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,5 +57,30 @@ func TestRevokeDuringRunnerProbe(t *testing.T) {
 	<-revoked
 	if e.runs.Load() != 0 {
 		t.Fatal("admitted after revocation")
+	}
+}
+
+func TestDeviceHeadChecksAuthorityWithoutProbing(t *testing.T) {
+	f := setup(t, config(t), new(testEngine))
+	c := f.post("credentials", "head-device", `{"name":"tablet","ttlSeconds":600}`, 201)
+	client := *f
+	client.token = field(c, "token")
+	if !strings.Contains(client.get("info", 200), "device-check") {
+		t.Fatal("no device check capability")
+	}
+	e := &pausedEngine{new(testEngine), make(chan struct{}), make(chan struct{})}
+	close(e.resume)
+	f.backend = e
+	if client.request("HEAD", "info", "", "", 200) != "" {
+		t.Fatal("HEAD returned content")
+	}
+	select {
+	case <-e.entered:
+		t.Fatal("HEAD probed the runner")
+	default:
+	}
+	f.post("credentials/"+field(c, "id")+"/revoke", "revoke-head", "{}", 200)
+	if client.request("HEAD", "info", "", "", 401) != "" {
+		t.Fatal("HEAD returned denial content")
 	}
 }
