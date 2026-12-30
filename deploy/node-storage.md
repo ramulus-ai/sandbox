@@ -45,6 +45,8 @@ Initialization refuses a nonempty directory. Opening the store never creates a m
 
 An independent operator must reconcile every persistent attempt, including failed and interrupted attempts that consumed authorization. Keep admission stopped for the volume. Wait for the node to remove the workload, helper and scratch volume and persist its terminal receipt. For an uncertain publication, compare scheduler history, current volume revision, generation, attempt and journal. Establish the actual committed head and rule out an in-flight update before proceeding. Keep the volume in recovery if the outcome is unclear.
 
+Upgrade `sandbox-store` before enabling execution timing on the node. A current verifier reads both historical receipts and receipts with `executionStartedAt`. When present, the start is a UTC timestamp with millisecond precision and is bound to a measured duration, a container ID and a stop deadline. A zero duration is valid. If an older verifier rejects the record, keep the volume blocked and rerun verification with the matching tool. Never remove fields or recompute the journal checksum.
+
 Use a trusted verifier with access to the private store and journal as their owning account. Set `socket` to the same protected local Docker socket. Obtain `attempt`, `volume`, `generation` and `head` independently from the control plane. Supply the literal `empty` only for a confirmed null pointer. A digest includes the `sha256:` prefix. Choose a new private `evidence` filename outside both directories.
 
 ```bash

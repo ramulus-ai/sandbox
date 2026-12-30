@@ -151,7 +151,10 @@ function store(dir: string, action: string, ...args: string[]) {
       ...args,
     ],
     { timeout: 10000, maxBuffer: 65536, signal, env: { PATH: process.env.PATH, TMPDIR: dir } },
-  )
+  ).catch(() => {
+    // Do not include process arguments, journal contents or credential paths in CI.
+    throw new CheckFailed(`sandbox-store ${action} failed`)
+  })
 }
 
 function launch(bin: string, dir: string, port: number, image: string) {
@@ -426,8 +429,12 @@ async function exerciseStorage(
     )
     const proof = JSON.parse(stdout)
     const fence = proof.manualFence
+    const entry = join(dir, "state", `${createHash("sha256").update(attemptId).digest("hex")}.json`)
+    const { data } = JSON.parse(await readFile(entry, "utf8"))
     check(
-      proof.confirmedHead === head &&
+      data.attemptId === attemptId &&
+        isDeepStrictEqual(proof.completion, data.completion) &&
+        proof.confirmedHead === head &&
         proof.previousHead === previous &&
         proof.runId === runId &&
         proof.nodeId === nodeId &&

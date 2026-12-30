@@ -30,6 +30,11 @@ func journal(t *testing.T, q Verification, j job) string {
 	t.Helper()
 	b, err := json.Marshal(j)
 	require(t, err)
+	return writeJournal(t, q, b)
+}
+
+func writeJournal(t *testing.T, q Verification, b []byte) string {
+	t.Helper()
 	data, err := json.Marshal(map[string]any{"version": 1, "data": json.RawMessage(b), "checksum": sum(b)})
 	require(t, err)
 	path := filepath.Join(q.StateDir, sum([]byte(q.AttemptID))+".json")
@@ -104,6 +109,64 @@ func TestIndependentRemoval(t *testing.T) {
 	_, err = s.verify(t.Context(), q, func(context.Context, string, job) error { return ErrEvidence })
 	if !errors.Is(err, ErrEvidence) {
 		t.Fatal("trusted cached receipt")
+	}
+}
+
+func TestRemovalMeasuredExecution(t *testing.T) {
+	s := store(t)
+	head := candidate(t, s, scope(1))
+	j, q := receipt(t, scope(1), head)
+	j.StopAt = j.LeaseUntil
+	j.Completion.DurationMS = new(int64) // A measured sub-millisecond job.
+	const start = "2026-01-02T03:04:05.123Z"
+	// Write the actual node journal extension, independent of the reader's type.
+	save := func(j job, extension string) {
+		t.Helper()
+		raw, err := json.Marshal(j)
+		require(t, err)
+		b := append(raw[:len(raw)-2], extension+"}}"...)
+		writeJournal(t, q, b)
+	}
+	for _, invalid := range []string{
+		`,"executionStartedAt":null`, `,"executionStartedAt":""`,
+		`,"executionStartedAt":"2026-01-02T03:04:05Z"`,
+		`,"executionStartedAt":"2026-02-30T03:04:05.123Z"`,
+		`,"executionStartedAt":"2026-01-02T03:04:05.123+00:00"`,
+		`,"unknownTimingField":true`,
+	} {
+		save(j, invalid)
+		if _, err := s.verify(t.Context(), q, absent); !errors.Is(err, ErrEvidence) {
+			t.Fatalf("invalid completion %s: %v", invalid, err)
+		}
+	}
+	const measured = `,"executionStartedAt":"` + start + `"`
+	for _, drop := range []func(*job){
+		func(j *job) { j.ContainerID = "" },
+		func(j *job) { j.StopAt = time.Time{} },
+		func(j *job) { j.Completion.DurationMS = nil },
+	} {
+		x, c := j, *j.Completion
+		x.Completion = &c
+		drop(&x)
+		save(x, measured)
+		if _, err := s.verify(t.Context(), q, absent); !errors.Is(err, ErrEvidence) {
+			t.Fatalf("incomplete execution evidence: %v", err)
+		}
+	}
+	save(j, measured)
+	proof, err := s.verify(t.Context(), q, absent)
+	require(t, err)
+	data, err := json.Marshal(proof.Completion)
+	require(t, err)
+	if !bytes.Contains(data, []byte(measured)) {
+		t.Fatal("removal evidence lost measured start")
+	}
+	j.Phase = "settled"
+	save(j, measured)
+	again, err := s.verify(t.Context(), q, absent)
+	require(t, err)
+	if proof.Fence != again.Fence {
+		t.Fatal("settlement changed the removal receipt")
 	}
 }
 

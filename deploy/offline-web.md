@@ -84,4 +84,3 @@ The kit includes the following materials.
 | `manifest.json` and `outputs.json` | Relative names and SHA-256 values for build inputs, kit payloads and emitted files. |
 
 The [Vite plugin](../apps/web/vite.config.ts) adapts the MIT-licensed @xterm/xterm 6.0.0 at build time for the page nonce and CSSOM. Keep the upstream package intact and review the transformation on every version change. The [leaf icon](../apps/web/public/leaf.svg) is first-party AGPL-3.0-only artwork. Review any replacement's provenance before regenerating notices.
-

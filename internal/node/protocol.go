@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ramulus-ai/sandbox/internal/nodejournal"
 )
 
 type Config struct {
@@ -124,35 +126,12 @@ func (g Grant) matches(c Config, o Offer, now time.Time) bool {
 	return true
 }
 
-// Fixed precision keeps whole seconds and sub-millisecond observations in
-// the same UTC wire format. A missing field preserves the original receipt.
-const executionStartLayout = "2006-01-02T15:04:05.000Z"
+type completion = nodejournal.Completion
 
-type executionStart string
+type executionStart = nodejournal.ExecutionStart
 
-func (s executionStart) valid() bool {
-	t, err := time.Parse(executionStartLayout, string(s))
-	return err == nil && !t.IsZero() && t.Format(executionStartLayout) == string(s)
-}
+const executionStartLayout = nodejournal.ExecutionStartLayout
 
-func (s *executionStart) UnmarshalJSON(data []byte) error {
-	// Explicit null and empty strings must not decode as an absent field.
-	var value string
-	if json.Unmarshal(data, &value) != nil || !executionStart(value).valid() {
-		return errControl
-	}
-	*s = executionStart(value)
-	return nil
-}
-
-type completion struct {
-	DestructionReceipt string         `json:"destructionReceipt,omitempty"`
-	Outcome            string         `json:"outcome"`
-	DurationMS         *int64         `json:"durationMs"`
-	CleanupMS          int64          `json:"cleanupMs"`
-	Receipt            string         `json:"cleanupReceipt"`
-	ExecutionStartedAt executionStart `json:"executionStartedAt,omitempty"`
-}
 type message struct {
 	Action     string          `json:"action"`
 	Inventory  *inventory      `json:"inventory,omitempty"`

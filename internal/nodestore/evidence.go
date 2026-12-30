@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/ramulus-ai/sandbox/internal/nodejournal"
 )
 
 var (
@@ -25,13 +27,7 @@ type Verification struct {
 	StateDir, Socket                                                   string
 }
 
-type completion struct {
-	Outcome            string `json:"outcome"`
-	DurationMS         *int64 `json:"durationMs"`
-	CleanupMS          int64  `json:"cleanupMs"`
-	Receipt            string `json:"cleanupReceipt"`
-	DestructionReceipt string `json:"destructionReceipt,omitempty"`
-}
+type completion = nodejournal.Completion
 
 type job struct {
 	Scope
@@ -67,7 +63,7 @@ func (j job) matches(q Verification) bool {
 	c := j.Completion
 	if c == nil || c.DestructionReceipt != "" || !validIDs(c.Receipt) ||
 		c.CleanupMS < 0 || c.CleanupMS > 86400000 ||
-		c.DurationMS != nil && (*c.DurationMS < 0 || *c.DurationMS > 86400000) {
+		!c.ValidTiming(j.ContainerID, j.StopAt) {
 		return false
 	}
 	switch c.Outcome {

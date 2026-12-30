@@ -86,10 +86,7 @@ func (e Job) valid(nodeID string) bool {
 	case cleaned, settled, unresolved:
 		c := e.Completion
 		if c == nil || (e.Runtime == "hardware" && !identifier.MatchString(c.DestructionReceipt)) || (e.Runtime == "dedicated" && c.DestructionReceipt != "") || !identifier.MatchString(c.Receipt) || c.CleanupMS < 0 ||
-			c.DurationMS != nil && (*c.DurationMS < 0 || *c.DurationMS > 86400000) {
-			return false
-		}
-		if c.ExecutionStartedAt != "" && (c.DurationMS == nil || e.ContainerID == "" || e.StopAt.IsZero() || !c.ExecutionStartedAt.valid()) {
+			!c.ValidTiming(e.ContainerID, e.StopAt) {
 			return false
 		}
 		switch c.Outcome {
