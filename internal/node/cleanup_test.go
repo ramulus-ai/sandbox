@@ -13,8 +13,35 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestUnconfirmedStartLeavesTimeForExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			name                            string
+			remaining, work, reply, elapsed time.Duration
+			pending, timedOut               bool
+		}{
+			{"prompt", 2650, 2150, 30, 30, false, false},
+			{"short final lease", 2650, 2150, 2400, 1650, true, true},
+			{"slow startup", 400, 300, 390, 200, true, true},
+			{"earlier work cutoff", 7000, 5600, 5700, 5600, true, false},
+		} {
+			start := time.Now()
+			f := &startFlight{done: make(chan struct{})}
+			go func() { time.Sleep(tc.reply * time.Millisecond); close(f.done) }()
+			ctx, cancel := context.WithTimeout(t.Context(), tc.work*time.Millisecond)
+			reply, pending := f.untilCleanup(ctx, start.Add(tc.remaining*time.Millisecond))
+			cancel()
+			if time.Since(start) != tc.elapsed*time.Millisecond || (pending != nil) != tc.pending || (reply.err == errTimeBudget) != tc.timedOut {
+				t.Errorf("%s elapsed=%s pending=%t err=%v", tc.name, time.Since(start), pending != nil, reply.err)
+			}
+			f.wait()
+		}
+	})
+}
 
 // The engine only releases either reply after it has seen both requests.
 // This checks overlap without a performance assertion about the test host.

@@ -365,6 +365,49 @@ func (a *agent) cleanup(e Job, r result) error {
 	return a.finalize(context.Background(), e, r, false)
 }
 
+// Persist the exact object expected before Docker can accept a create.
+// A name lookup may still be empty after a lost reply or process death.
+func (a *agent) beginCreate(e *Job, phase phase) error {
+	next := *e
+	next.Phase = phase
+	if err := a.journal.save(next); err != nil {
+		return err
+	}
+	*e = next
+	return nil
+}
+
+// A pending create needs positive ownership evidence. Record the ID before
+// removal so another crash can safely reconcile an already absent object.
+func (a *agent) resolveCreate(ctx context.Context, d *engine, e *Job) error {
+	if e.Phase != allocating && e.Phase != staging && e.Phase != creating {
+		return nil
+	}
+	if !d.sameEngine(ctx, *e) {
+		return errCleanupIdentity
+	}
+	switch e.Phase {
+	case allocating:
+		if d.scratch(ctx, *e) != nil {
+			return errCleanupCreate
+		}
+		e.Phase = authorized
+	case staging:
+		x, err := d.stage(ctx, *e)
+		if err != nil {
+			return errCleanupCreate
+		}
+		e.StageID, e.Phase = x.ID, authorized
+	case creating:
+		x, err := d.inspect(ctx, *e)
+		if err != nil {
+			return errCleanupCreate
+		}
+		e.ContainerID, e.Phase = x.ID, created
+	}
+	return a.journal.save(*e)
+}
+
 func (a *agent) finalize(live context.Context, e Job, r result, mayPublish bool) error {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -373,12 +416,18 @@ func (a *agent) finalize(live context.Context, e Job, r result, mayPublish bool)
 	var err error
 	if d, ok := a.backend.(*engine); ok {
 		// Check the final inventory once, after any scratch removal below.
+		if err := a.resolveCreate(ctx, d, &e); err != nil {
+			return err
+		}
 		limit := 0
 		if r.execution == nil {
 			limit = r.measureLimit
 		}
 		var measured *executionMeasurement
 		measured, err = d.removeGuest(ctx, e, limit)
+		if err != nil {
+			return err
+		}
 		if measured != nil {
 			r.execution = measured
 		}
@@ -407,12 +456,12 @@ func (a *agent) finalize(live context.Context, e Job, r result, mayPublish bool)
 		defer release()
 		ctx = cleanupCtx
 		if d.removeScratch(ctx, e) != nil {
-			return errCleanup
+			return errCleanupScratch
 		}
 	}
 	ids, err := a.backend.Inventory(ctx, e.NodeID)
 	if err != nil || len(ids) != 0 {
-		return errCleanup
+		return errCleanupInventory
 	}
 	cleanupMS := time.Since(start).Milliseconds()
 	if r.pendingStart != nil {

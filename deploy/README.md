@@ -76,6 +76,8 @@ sandbox job list
 
 `sandboxd -check -image alpine:3.22` diagnoses the engine and image without starting a server. Installation requires it to pass. The server can start during a Docker outage. Health checks storage availability, while `sandbox info` reports runner readiness separately. Use available stopped volumes for file reads and exports. Volumes awaiting cleanup stay fenced. After fixing Docker, check the original operation and job and confirm cleanup.
 
+The server shares one in-flight readiness check across callers. If a three-second check expires, it repeats the read-only checks once. A second timeout, missing image or unsupported isolation settings leave the runner unavailable. A timeout is logged without CLI output or credentials. Repeated timeouts warrant checking local Docker latency and host load. Job submission is never replayed by this check.
+
 ## Optional systemd user service
 
 Stop the foreground process first. For the default installation, run the following from the source root. The example refuses to replace an existing unit.

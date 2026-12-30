@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -472,12 +473,25 @@ func (s *Server) ready() bool {
 }
 
 func (s *Server) checkRunner() bool {
-	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
-	defer cancel()
-	if b, ok := s.backend.(interface {
-		CheckImage(context.Context, string) error
-	}); ok {
-		return b.CheckImage(ctx, s.cfg.Image) == nil
+	// A cold local daemon can exhaust the first read-only probe. Keep
+	// both attempts in the same flight. Never retry an admission, an
+	// explicit policy rejection, or a probe canceled by shutdown.
+	for attempt := 1; attempt <= 2 && s.ctx.Err() == nil; attempt++ {
+		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+		var err error
+		if b, ok := s.backend.(interface {
+			CheckImage(context.Context, string) error
+		}); ok {
+			err = b.CheckImage(ctx, s.cfg.Image)
+		} else {
+			err = s.backend.Check(ctx)
+		}
+		expired := ctx.Err() == context.DeadlineExceeded
+		cancel()
+		if !expired || !errors.Is(err, context.DeadlineExceeded) {
+			return !expired && err == nil && s.ctx.Err() == nil
+		}
+		log.Printf("runner readiness probe timed out (attempt %d of 2)", attempt)
 	}
-	return s.backend.Check(ctx) == nil
+	return false
 }

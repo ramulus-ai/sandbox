@@ -43,7 +43,7 @@ func (d *engine) Start(ctx context.Context, e Job) error {
 	}
 	command := d.command
 	d.prepared, d.command = "", nil
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, launchTimeout)
 	defer cancel()
 	path := "/containers/" + e.ContainerID
 	req, err := http.NewRequestWithContext(ctx, "POST", "http://localhost/v1.44"+path+"/attach?stream=1&stdin=1", nil)
@@ -62,7 +62,7 @@ func (d *engine) Start(ctx context.Context, e Job) error {
 		return errEngine
 	}
 	d.input = pipe
-	if d.request(ctx, "POST", path+"/start", nil, 204, nil) != nil {
+	if d.exchange(ctx, "POST", path+"/start", nil, 204, nil) != nil {
 		return errEngine
 	}
 	if e.VolumeID != "" && d.requireStage(ctx, e) != nil {

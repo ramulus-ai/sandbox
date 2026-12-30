@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,7 +18,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -27,12 +28,22 @@ const (
 	attemptLabel = "dev.ramulus.node.attempt"
 	guestUser    = "65534:65534"
 	workspace    = "/workspace"
+	// Creation and startup must never be replayed. Allow a single slow
+	// response inside the existing lease and execution deadlines.
+	launchTimeout = 10 * time.Second
 )
 
 var (
-	errEngine  = errors.New("local Docker engine, image or job isolation unavailable")
-	errCleanup = errors.New("node cleanup unconfirmed")
-	errAbsent  = errors.New("container absent")
+	errEngine           = errors.New("local Docker engine, image or job isolation unavailable")
+	errCleanup          = errors.New("node cleanup unconfirmed")
+	errAbsent           = errors.New("container absent")
+	errCleanupIdentity  = fmt.Errorf("%w (engine identity)", errCleanup)
+	errCleanupGuest     = fmt.Errorf("%w (guest inspection or removal)", errCleanup)
+	errCleanupInventory = fmt.Errorf("%w (final inventory)", errCleanup)
+	errCleanupScratch   = fmt.Errorf("%w (scratch)", errCleanup)
+	errCleanupCreate    = fmt.Errorf("%w (awaiting Docker creation evidence)", errCleanup)
+	errLostReply        = fmt.Errorf("%w (no complete Docker reply)", errEngine)
+	errCreateRejected   = fmt.Errorf("%w (Docker create rejected)", errEngine)
 )
 
 // The dedicated node has no bind-mount or host workspace API. A quota on
@@ -79,6 +90,40 @@ func localEngine(socket string) (*engine, error) {
 func (d *engine) request(ctx context.Context, method, path string, body any, code int, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	return d.exchange(ctx, method, path, body, code, out)
+}
+
+func (d *engine) launch(ctx context.Context, path string, body any, code int, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, launchTimeout)
+	defer cancel()
+	return d.exchange(ctx, "POST", path, body, code, out)
+}
+
+// A create only registers an inert object. Let the single request finish
+// even if execution is canceled, so cleanup cannot overtake registration.
+// Start, checkout and the command stream always use the original context.
+func (d *engine) register(ctx context.Context, path string, body, out any) error {
+	if ctx.Err() != nil {
+		return errEngine
+	}
+	err := d.launch(context.WithoutCancel(ctx), path, body, http.StatusCreated, out)
+	// A truncated success response or server failure can follow a commit.
+	if err != nil && err != errCreateRejected && err != errAbsent {
+		return errLostReply
+	}
+	return err
+}
+
+func engineFailure(ctx context.Context, err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, context.DeadlineExceeded) ||
+		ctx.Err() == context.DeadlineExceeded {
+		return errLostReply
+	}
+	return errEngine
+}
+
+func (d *engine) exchange(ctx context.Context, method, path string, body any, code int, out any) error {
 	var payload io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -97,13 +142,16 @@ func (d *engine) request(ctx context.Context, method, path string, body any, cod
 	}
 	res, err := d.tr.RoundTrip(req)
 	if err != nil {
-		return errEngine
+		return engineFailure(ctx, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode == 404 {
 		return errAbsent
 	}
 	if res.StatusCode != code {
+		if code == http.StatusCreated && res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusRequestTimeout {
+			return errCreateRejected
+		}
 		return errEngine
 	}
 	if out == nil {
@@ -111,10 +159,25 @@ func (d *engine) request(ctx context.Context, method, path string, body any, cod
 	}
 	const limit = 2 << 20
 	b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil || len(b) > limit || json.Unmarshal(b, out) != nil {
+	if err != nil {
+		return engineFailure(ctx, err)
+	}
+	if len(b) > limit || json.Unmarshal(b, out) != nil {
 		return errEngine
 	}
 	return nil
+}
+
+// Only retry a read whose transport failed before decoding any JSON.
+// The original deadline bounds both attempts. An explicit error, malformed
+// document or conflicting observation is never replaced with a later answer.
+func (d *engine) readProof(ctx context.Context, path string, out any) error {
+	err := d.request(ctx, "GET", path, nil, 200, out)
+	if err == errLostReply && ctx.Err() == nil {
+		log.Print("Docker verification reply lost, repeating read once")
+		return d.request(ctx, "GET", path, nil, 200, out)
+	}
+	return err
 }
 
 var errArchitecture = errors.New("Docker host architecture missing or incompatible with this node binary")
@@ -318,9 +381,11 @@ func (d *engine) createGuest(ctx context.Context, e Job, g Grant, helper bool) (
 		ID       string
 		Warnings []string
 	}
-	if d.request(ctx, "POST", "/containers/create?name="+n, spec, 201, &reply) != nil ||
-		!containerPattern.MatchString(reply.ID) || len(reply.Warnings) > 0 {
-		return "", errEngine
+	if err := d.register(ctx, "/containers/create?name="+n, spec, &reply); err != nil {
+		return "", err
+	}
+	if !containerPattern.MatchString(reply.ID) || len(reply.Warnings) > 0 {
+		return "", errLostReply
 	}
 	if helper {
 		e.StageID = reply.ID
@@ -329,7 +394,7 @@ func (d *engine) createGuest(ctx context.Context, e Job, g Grant, helper bool) (
 	}
 	var x container
 	if d.request(ctx, "GET", "/containers/"+reply.ID+"/json", nil, 200, &x) != nil || x.State.Status != "created" || !x.safe(e, g, args, helper) {
-		return "", errEngine
+		return "", errLostReply
 	}
 	return reply.ID, nil
 }
@@ -353,7 +418,7 @@ func (d *engine) State(ctx context.Context, e Job) (ProcessState, error) {
 func (d *engine) Inventory(ctx context.Context, nodeID string) ([]string, error) {
 	filters, _ := json.Marshal(map[string][]string{"label": {ownerLabel + "=" + nodeID}})
 	var rows []struct{ ID string }
-	if d.request(ctx, "GET", "/containers/json?all=1&filters="+url.QueryEscape(string(filters)), nil, 200, &rows) != nil ||
+	if d.readProof(ctx, "/containers/json?all=1&filters="+url.QueryEscape(string(filters)), &rows) != nil ||
 		rows == nil {
 		return nil, errCleanup
 	}
@@ -370,17 +435,26 @@ func (d *engine) Inventory(ctx context.Context, nodeID string) ([]string, error)
 // waitExit is only a source of timing evidence. A failed measurement must
 // never consume the time set aside for forced removal or imply zero usage.
 func (d *engine) waitExit(ctx context.Context, id string) *int {
-	var wait struct{ StatusCode *int }
+	var wait struct {
+		StatusCode *int
+		Error      *json.RawMessage
+	}
 	if d.request(ctx, "POST", "/containers/"+id+"/wait?condition=not-running", nil, 200, &wait) != nil ||
-		wait.StatusCode == nil || *wait.StatusCode < 0 || *wait.StatusCode > 255 {
+		wait.Error != nil || wait.StatusCode == nil || *wait.StatusCode < 0 || *wait.StatusCode > 255 {
 		return nil
 	}
 	return wait.StatusCode
 }
 
-// Close the private gate immediately. The two read-only checks can run
-// concurrently while the watchdog stops the guest. Join both before the
-// ownership check and never issue a delete on a different daemon.
+func (d *engine) sameEngine(ctx context.Context, e Job) bool {
+	var info struct{ ID string }
+	return d.readProof(ctx, "/info", &info) == nil && e.EngineID == info.ID
+}
+
+// Close the gate first. The budget limits how long to defer inspection
+// and forced removal, not how long to receive an already in-flight reply
+// while verifying identity. Never start a second wait or delay removal
+// to collect an optional measurement.
 func (d *engine) removeGuest(ctx context.Context, e Job, measureLimit int) (*executionMeasurement, error) {
 	d.prepared, d.command = "", nil
 	attached := d.input != nil
@@ -392,39 +466,73 @@ func (d *engine) removeGuest(ctx context.Context, e Job, measureLimit int) (*exe
 		(e.ContainerID != "" && !containerPattern.MatchString(e.ContainerID)) {
 		return nil, errCleanup
 	}
-	var status *int
-	var wg sync.WaitGroup
-	budget := min(time.Second, time.Until(e.LeaseUntil)-clockMargin-finalReportMargin)
-	if measureLimit > 0 && attached && d.id == e.EngineID && e.ContainerID != "" && budget > 0 {
-		wait, cancel := context.WithTimeout(ctx, budget)
-		defer cancel()
-		wg.Go(func() { status = d.waitExit(wait, e.ContainerID) })
+	budget := min(exitWaitLimit, time.Until(e.LeaseUntil)-clockMargin-finalReportMargin)
+	if measureLimit <= 0 || !attached || d.id != e.EngineID || e.ContainerID == "" || budget <= 0 {
+		_, err := d.removeOwned(ctx, e, nil, nil)
+		return nil, err
 	}
-	var info struct{ ID string }
-	err := d.request(ctx, "GET", "/info", nil, 200, &info)
-	wg.Wait()
-	if err != nil || e.EngineID != info.ID {
-		return nil, errCleanup
+
+	wait, cancel := context.WithCancel(ctx)
+	var status *int
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		status = d.waitExit(wait, e.ContainerID)
+	}()
+	state, err := d.removeOwned(ctx, e, done, time.After(budget))
+	cancel()
+	<-done
+	if err != nil {
+		return nil, err
+	}
+	if status != nil && state.ExitCode != nil && *status == *state.ExitCode {
+		if measured := measureExecution(state, measureLimit); measured != nil {
+			return measured, nil
+		}
+	}
+	log.Print("Docker exit evidence missing or inconsistent, duration remains unknown")
+	return nil, nil
+}
+
+func (d *engine) removeOwned(ctx context.Context, e Job, exited <-chan struct{}, cutoff <-chan time.Time) (ProcessState, error) {
+	if !d.sameEngine(ctx, e) {
+		return ProcessState{}, errCleanupIdentity
+	}
+	if exited != nil {
+		select {
+		case <-exited:
+		case <-ctx.Done():
+			return ProcessState{}, errCleanup
+		case <-cutoff:
+		}
 	}
 	x, err := d.inspect(ctx, e)
-	var measured *executionMeasurement
+	if err == errLostReply && ctx.Err() == nil && d.sameEngine(ctx, e) {
+		x, err = d.inspect(ctx, e)
+	}
 	if err == nil {
-		if status != nil && x.State.ExitCode != nil && *status == *x.State.ExitCode {
-			measured = measureExecution(x.State, measureLimit)
-		}
 		err = d.request(ctx, "DELETE", "/containers/"+x.ID+"?force=true&v=true", nil, 204, nil)
+		if err == errLostReply && ctx.Err() == nil && d.sameEngine(ctx, e) {
+			// The daemon may have committed the deletion. Never replay it.
+			// Pin even a by-name recovery to the exact ID we inspected.
+			e.ContainerID = x.ID
+			if _, proof := d.inspect(ctx, e); errors.Is(proof, errAbsent) {
+				err = nil
+				log.Print("Docker removal reply lost, confirmed absence by ID")
+			}
+		}
 	}
 	if err != nil && !errors.Is(err, errAbsent) {
-		return nil, errCleanup
+		return ProcessState{}, errCleanupGuest
 	}
 	if e.VolumeID != "" {
 		// The trusted helper still owns scratch. Require workload absence
 		// before the separate inventory check and snapshot.
 		if _, err = d.inspect(ctx, e); !errors.Is(err, errAbsent) {
-			return nil, errCleanup
+			return ProcessState{}, errCleanupGuest
 		}
 	}
-	return measured, nil
+	return x.State, nil
 }
 
 func (d *engine) Remove(ctx context.Context, e Job) (string, error) {

@@ -51,6 +51,7 @@ test("round-trip without scores, personal fields, or mode conversion", () => {
     { source: "4d46a91df5ca035488b50f598231f57f8b1924836a564f61c5d2261ccc153bc3" },
     { source: "b40e1dad40407dd37f2558f6ab38dfc9aa82f8060245068d93e4f56ecfe5fd9f" },
     { source: "196f817b1b866921e26d54acdd3173af0ed45198efed45483abf070325ab569e" },
+    { source: "3dfbacbd80672b60e8c4a566f8d184bf00bdcbe9146090135a7ff8a80abd9cf8" },
     { mode: "trial" },
     { met: true },
     { records: null },
